@@ -1,23 +1,30 @@
-import org.cube.converter.util.math.MathUtil;
-import org.joml.Matrix4f;
+import org.cube.converter.util.Triple;
+import org.cube.converter.util.math.matrix.MatrixUtil;
+import org.joml.*;
+
+import java.lang.Math;
 
 public class Test {
     public static void main(String[] args) {
-        float f = 0.017453292519943295F;
+        Matrix4f matrix = new Matrix4f().identity();
 
-        float offset = 10 / 16.0F;
+//        matrix = matrix.translate(0, 0, -5);
+//        matrix = matrix.rotateY((float) Math.toRadians(50));
+//        matrix = matrix.translate(0, 0, 5);
 
-        Matrix4f matrix4f = new Matrix4f();
-        matrix4f = matrix4f.translate(0, offset, 0);
-        matrix4f = matrix4f.rotateX(90 * f);
-        matrix4f = matrix4f.scale(1.5F);
-        matrix4f = matrix4f.transpose();
+        matrix = matrix.translate(0, 0, -20);
+        matrix = matrix.rotateZ((float) Math.toRadians(60));
+        matrix = matrix.translate(0, 0, 20);
 
-        System.out.println(matrix4f.m00() + "," + matrix4f.m01() + "," + matrix4f.m02() + "," + matrix4f.m03() + ","
-        + matrix4f.m10() + "," + matrix4f.m11() + "," + matrix4f.m12() + "," + matrix4f.m13() + "," + matrix4f.m20() + ","
-        + matrix4f.m21() + "," + matrix4f.m22() + "," + matrix4f.m23() + "," + matrix4f.m30() + "," + matrix4f.m31() + ","
-        + matrix4f.m32() + "," + matrix4f.m33());
+        float var1 = 1.0F / matrix.m33();
+        Triple var2 = MatrixUtil.svdDecompose((new Matrix3f(matrix)).scale(var1));
+        Vector3f translation = matrix.getTranslation(new Vector3f()).mul(var1);
+        Quaternionf leftRotation = new Quaternionf((Quaternionfc)var2.left());
+        Vector3f scale = new Vector3f((Vector3fc)var2.middle());
+        Quaternionf rightRotation = new Quaternionf((Quaternionfc)var2.right());
 
-        System.out.println(MathUtil.toHackyAngle(85F));
+        System.out.println(translation.x + "," + translation.y + "," + translation.z);
+        System.out.println(leftRotation.x + "," + leftRotation.y + "," + leftRotation.z + "," + leftRotation.w);
+        System.out.println(rightRotation.x + "," + rightRotation.y + "," + rightRotation.z + "," + rightRotation.w);
     }
 }

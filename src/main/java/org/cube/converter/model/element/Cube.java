@@ -26,11 +26,11 @@ public final class Cube {
     }
 
     // Java Only.
-    public void fixRotationIfNeeded() {
+    public void clampToJavaLimitedAngle(boolean old) {
         final Position3V rotation = this.getRotation();
-        rotation.setX(Math.abs(rotation.getX()) == 180 ? 0 : MathUtil.limitAngle(rotation.getX()));
-        rotation.setY(Math.abs(rotation.getY()) == 180 ? 0 : MathUtil.limitAngle(rotation.getY()));
-        rotation.setZ(Math.abs(rotation.getZ()) == 180 ? 0 : MathUtil.limitAngle(rotation.getZ()));
+        rotation.setX(Math.abs(rotation.getX()) == 180 ? 0 : MathUtil.limitAngle(rotation.getX(), old));
+        rotation.setY(Math.abs(rotation.getY()) == 180 ? 0 : MathUtil.limitAngle(rotation.getY(), old));
+        rotation.setZ(Math.abs(rotation.getZ()) == 180 ? 0 : MathUtil.limitAngle(rotation.getZ(), old));
     }
 
     public String getAxis() {
@@ -39,6 +39,13 @@ public final class Cube {
 
     public int getAxisIndex() {
         return this.rotation.getX() != 0 ? 0 : this.rotation.getY() != 0 ? 1 : 2;
+    }
+
+    public boolean isThereOneAngleOnly() {
+        boolean xOnly = this.rotation.getX() != 0 && this.rotation.getY() == 0 && this.rotation.getZ() == 0;
+        boolean yOnly = this.rotation.getY() != 0 && this.rotation.getX() == 0 && this.rotation.getZ() == 0;
+        boolean zOnly = this.rotation.getZ() != 0 && this.rotation.getX() == 0 && this.rotation.getY() == 0;
+        return xOnly || yOnly || zOnly;
     }
 
     @Override

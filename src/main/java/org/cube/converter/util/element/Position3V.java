@@ -1,6 +1,6 @@
 package org.cube.converter.util.element;
 
-import com.google.gson.JsonArray;
+import com.viaversion.viaversion.libs.gson.JsonArray;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.Setter;
@@ -53,6 +53,14 @@ public final class Position3V {
         this.x = this.x * scale;
         this.y = this.y * scale;
         this.z = this.z * scale;
+    }
+
+    public Position3V multiply(float x, float y, float z) {
+        Position3V position3V = clone();
+        position3V.x = this.x * x;
+        position3V.y = this.y * y;
+        position3V.z = this.z * z;
+        return position3V;
     }
 
     public void set(final Position3V position3V) {

@@ -1,16 +1,78 @@
 package org.cube.converter.converter;
 
+import org.cube.converter.converter.enums.RotationType;
 import org.cube.converter.model.element.Cube;
 import org.cube.converter.model.element.Parent;
 import org.cube.converter.model.impl.bedrock.BedrockGeometryModel;
 import org.cube.converter.model.impl.java.JavaItemModel;
+import org.cube.converter.util.element.Direction;
 import org.cube.converter.util.element.Position3V;
 import org.cube.converter.util.legacy.RotationUtil;
+import org.cube.converter.util.math.Pair;
+import org.cube.converter.util.math.matrix.MatrixUtil;
 
 import java.util.*;
 
 public class FormatConverter {
-    public static JavaItemModel geometryToItemModel(final String texture, final BedrockGeometryModel geometry, final boolean workaround) {
+    public static List<JavaItemModel> geometryToMultiItemModel(final String texture, final BedrockGeometryModel geometry) {
+        final List<JavaItemModel> models = new ArrayList<>();
+
+        for (final Parent old : geometry.getParents()) {
+            final Parent parent = old.clone();
+
+            final List<Pair<Position3V, Position3V>> rotations = new ArrayList<>();
+            Parent next = parent;
+            while (next != null) {
+                rotations.add(new Pair<>(next.getRotation(), next.getPivot()));
+
+                final String name = next.getParent();
+                next = null;
+                if (name != null && !name.isEmpty()) {
+                    for (final Parent other : geometry.getParents()) {
+                        if (other.getName().equals(name)) {
+                            next = other;
+                            break;
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            Collections.reverse(rotations);
+
+            for (Map.Entry<Integer, Cube> entry : parent.getCubes().entrySet()) {
+                final Cube cube = entry.getValue();
+
+                cube.inflate();
+                cube.getRotation().set(0, 0, 0);
+                cube.getPosition().set(8 - cube.getSize().getX() / 2, 0, 8 - cube.getSize().getZ() / 2);
+
+                final JavaItemModel model = new JavaItemModel(texture, geometry.getTextureSize(), MatrixUtil.toTransform(rotations, cube));
+                cube.getPivot().setX(-cube.getPivot().getX());
+
+                final Parent newParent = new Parent("parent", Position3V.zero(), Position3V.zero());
+                newParent.getCubes().put(1, cube);
+                model.getParents().add(newParent);
+
+                models.add(model);
+            }
+        }
+
+        return models;
+    }
+
+    public static JavaItemModel geometryToItemModel(String texture, final BedrockGeometryModel geometry, final RotationType type) {
+        final Map<Direction, String> map = new HashMap<>();
+
+        for (Direction direction : Direction.values()) {
+            map.put(direction, texture);
+        }
+
+        return geometryToItemModel(map, geometry, type);
+    }
+
+    public static JavaItemModel geometryToItemModel(final Map<Direction, String> textureMap, final BedrockGeometryModel geometry, final RotationType type) {
         final Position3V min = new Position3V(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE), max = new Position3V(0, 0, 0);
 
         final List<Parent> parents = new ArrayList<>();
@@ -23,13 +85,24 @@ public class FormatConverter {
                 cube.inflate();
                 cube.getPivot().setX(-cube.getPivot().getX());
 
-                convertTo1Axis(cube);
+                if (type != RotationType.POST_1_21_6 && type != RotationType.PRE_1_21_6 && type != RotationType.POST_1_21_11) {
+                    RotationUtil.rotateBy90r180DegreesIfPossible(cube);
 
-                if (workaround) {
-                    RotationUtil.doHackyRotationIfPossible(cube);
+                    boolean pre12160 = type == RotationType.HACKY_PRE_1_21_6;
+                    if (!cube.isThereOneAngleOnly()) {
+                        RotationUtil.priorityBestAngle(cube, pre12160);
+                    }
+                    RotationUtil.doHackyRotationIfPossible(cube, pre12160);
                 }
 
-                cube.fixRotationIfNeeded();
+                if (type != RotationType.POST_1_21_11) {
+                    convertTo1Axis(cube);
+                    cube.clampToJavaLimitedAngle(type == RotationType.PRE_1_21_6 || type == RotationType.HACKY_PRE_1_21_6);
+                } else {
+                    cube.getRotation().setX(-cube.getRotation().getX());
+                    cube.getRotation().setY(-cube.getRotation().getY());
+                }
+
                 calculateMinMax(cube, min, max);
             }
 
@@ -37,7 +110,7 @@ public class FormatConverter {
         }
 
         final float scale = calculateMinSize(min, max);
-        final JavaItemModel model = new JavaItemModel(texture, geometry.getTextureSize());
+        final JavaItemModel model = new JavaItemModel(textureMap, geometry.getTextureSize());
         model.getParents().addAll(parents);
 
         scale(model, scale);
@@ -71,6 +144,7 @@ public class FormatConverter {
         max.setZ(Math.max(max.getZ(), to.getZ()));
     }
 
+    // I can't remember how the fuck this size calculation even works, but it works.
     private static float calculateMinSize(final Position3V min, final Position3V max) {
         final Position3V overlapMin = min.getJavaOverlap(), overlapMax = max.getJavaOverlap();
         final Position3V totalOverlap = overlapMin.add(overlapMax);
@@ -84,7 +158,7 @@ public class FormatConverter {
     }
 
     // Find the largest angle and use that one.
-    private static void convertTo1Axis(final Cube cube) {
+    public static void convertTo1Axis(final Cube cube) {
         float largestAxis = 0, axis = -1;
         final List<Float> axes = List.of(cube.getRotation().getX(), cube.getRotation().getY(), cube.getRotation().getZ());
         int index = 0;
@@ -103,18 +177,5 @@ public class FormatConverter {
             rotation.setY(axis != 1 ? 0 : -rotation.getY());
             rotation.setZ(axis != 2 ? 0 : rotation.getZ());
         }
-    }
-
-    public static int getAxis(float[] axes) {
-        float largestAxes = 0;
-        int axis = 0;
-        for (int i = 0; i < axes.length; i++) {
-            if (Math.abs(axes[i]) > largestAxes && axes[i] % Math.abs(90) != 0D) {
-                largestAxes = Math.abs(axes[i]);
-                axis = i;
-            }
-        }
-
-        return axis;
     }
 }
