@@ -18,8 +18,12 @@ dependencies {
 }
 
 group = 'org.oryxel.cube'
-version = '1.3'
+version = '1.3-StackAnvil'
 description = 'cubeconverter'
+
+tasks.withType(Jar).configureEach {
+    manifest.attributes 'Implementation-Vendor': 'StackAnvil'
+}
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
