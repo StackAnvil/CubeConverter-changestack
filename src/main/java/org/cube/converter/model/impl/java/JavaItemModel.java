@@ -15,7 +15,6 @@ import org.cube.converter.util.math.MathUtil;
 import org.cube.converter.util.minecraft.Transformation;
 
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 @Getter
@@ -147,16 +146,6 @@ public final class JavaItemModel extends GeneralModel {
             }
 
             faces.add(entry.getKey().name().toLowerCase(), faceDirection);
-        }
-
-        if (faces.isEmpty()) {
-            final JsonObject face = new JsonObject();
-            final JsonArray array = new JsonArray();
-            List.of(0, 0, 0, 0).forEach(array::add);
-
-            face.add("uv", array);
-            face.addProperty("texture", "#0");
-            faces.add("down", face);
         }
 
         return faces;
