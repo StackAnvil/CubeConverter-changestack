@@ -7,7 +7,7 @@ import org.cube.converter.data.bedrock.controller.BedrockRenderController;
 import org.cube.converter.util.GsonUtil;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -45,7 +45,7 @@ public class BedrockControllerParser {
                 }
             }
 
-            final Map<String, String> materialsMap = new HashMap<>();
+            final Map<String, String> materialsMap = new LinkedHashMap<>();
             if (object.has("materials")) {
                 for (final JsonElement element : object.getAsJsonArray("materials")) {
                     if (!element.isJsonObject()) {
@@ -55,9 +55,11 @@ public class BedrockControllerParser {
                 }
             }
 
+            final boolean ignoreLighting = object.has("ignore_lighting") && object.get("ignore_lighting").getAsBoolean();
+            final String lightColorMultiplier = object.has("light_color_multiplier") ? object.get("light_color_multiplier").getAsString() : "1.0";
             final JsonObject arrays = object.getAsJsonObject("arrays");
             if (arrays == null) {
-                list.add(new BedrockRenderController(identifier, materialsMap, geometryExpression, textureExpressions, List.of(), List.of(), List.of()));
+                list.add(new BedrockRenderController(identifier, materialsMap, geometryExpression, textureExpressions, List.of(), List.of(), List.of(), ignoreLighting, lightColorMultiplier));
                 continue;
             }
 
@@ -65,7 +67,7 @@ public class BedrockControllerParser {
             final List<BedrockRenderController.Array> geometries = BedrockRenderController.Array.parse(arrays.getAsJsonObject("geometries"));
             final List<BedrockRenderController.Array> materials = BedrockRenderController.Array.parse(arrays.getAsJsonObject("materials"));
 
-            list.add(new BedrockRenderController(identifier, materialsMap, geometryExpression, textureExpressions, materials, textures, geometries));
+            list.add(new BedrockRenderController(identifier, materialsMap, geometryExpression, textureExpressions, materials, textures, geometries, ignoreLighting, lightColorMultiplier));
         }
 
         return list;
