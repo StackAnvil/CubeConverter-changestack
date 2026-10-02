@@ -78,7 +78,16 @@ public class BedrockEntityData {
         }
     }
 
-    public record Scripts(List<String> initialize, List<String> pre_animation, Scale scale, List<Animate> animates) {
+    public record Scripts(List<String> initialize, List<String> pre_animation, Scale scale, List<Animate> animates,
+                          List<String> parentSetup) {
+        public Scripts {
+            parentSetup = List.copyOf(parentSetup);
+        }
+
+        public Scripts(List<String> initialize, List<String> pre_animation, Scale scale, List<Animate> animates) {
+            this(initialize, pre_animation, scale, animates, List.of());
+        }
+
         public record Scale(String scale, String scaleX, String scaleY, String scaleZ) {
         }
 
@@ -113,7 +122,26 @@ public class BedrockEntityData {
             final Scale scale = new Scale(getOrDefault(object.get("scale"), "1"), getOrDefault(object.get("scaleX"), "1"), getOrDefault(object.get("scaleY"), "1"), getOrDefault(object.get("scaleZ"), "1"));
             final List<Animate> animates = Animate.parse(object.getAsJsonArray("animate"));
 
-            return new Scripts(initialize, pre_animation, scale, animates);
+            return new Scripts(initialize, pre_animation, scale, animates, parentSetup(object.get("parent_setup")));
+        }
+
+        private static List<String> parentSetup(final JsonElement element) {
+            if (element == null) {
+                return List.of();
+            }
+            if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
+                return List.of(element.getAsString());
+            }
+            if (!element.isJsonArray()) {
+                return List.of();
+            }
+            final List<String> expressions = new ArrayList<>();
+            for (final JsonElement expression : element.getAsJsonArray()) {
+                if (expression.isJsonPrimitive() && expression.getAsJsonPrimitive().isString()) {
+                    expressions.add(expression.getAsString());
+                }
+            }
+            return List.copyOf(expressions);
         }
 
         public static Scripts emptyScript() {

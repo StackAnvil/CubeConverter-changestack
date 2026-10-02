@@ -14,7 +14,23 @@ import static org.cube.converter.util.GsonUtil.*;
 public record BedrockRenderController(String identifier, Map<String, String> materialsMap,
                                       String geometryExpression, List<String> textureExpressions,
                                       List<Array> materials, List<Array> textures, List<Array> geometries,
-                                      boolean ignoreLighting, String lightColorMultiplierExpression, UvAnimation uvAnimation) {
+                                      boolean ignoreLighting, String lightColorMultiplierExpression, UvAnimation uvAnimation,
+                                      List<BoneVisibility> partVisibility) {
+    public BedrockRenderController {
+        partVisibility = List.copyOf(partVisibility);
+    }
+
+    public BedrockRenderController(String identifier, Map<String, String> materialsMap,
+                                   String geometryExpression, List<String> textureExpressions,
+                                   List<Array> materials, List<Array> textures, List<Array> geometries,
+                                   boolean ignoreLighting, String lightColorMultiplierExpression, UvAnimation uvAnimation) {
+        this(identifier, materialsMap, geometryExpression, textureExpressions, materials, textures, geometries,
+            ignoreLighting, lightColorMultiplierExpression, uvAnimation, List.of());
+    }
+
+    public record BoneVisibility(String pattern, String expression) {
+    }
+
     public record UvAnimation(String offsetU, String offsetV, String scaleU, String scaleV) {
         public static final UvAnimation IDENTITY = new UvAnimation("0", "0", "1", "1");
     }

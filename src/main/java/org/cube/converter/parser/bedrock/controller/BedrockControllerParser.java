@@ -58,9 +58,10 @@ public class BedrockControllerParser {
             final boolean ignoreLighting = object.has("ignore_lighting") && object.get("ignore_lighting").getAsBoolean();
             final String lightColorMultiplier = object.has("light_color_multiplier") ? object.get("light_color_multiplier").getAsString() : "1.0";
             final BedrockRenderController.UvAnimation uvAnimation = uvAnimation(object.get("uv_anim"));
+            final List<BedrockRenderController.BoneVisibility> partVisibility = partVisibility(object.get("part_visibility"));
             final JsonObject arrays = object.getAsJsonObject("arrays");
             if (arrays == null) {
-                list.add(new BedrockRenderController(identifier, materialsMap, geometryExpression, textureExpressions, List.of(), List.of(), List.of(), ignoreLighting, lightColorMultiplier, uvAnimation));
+                list.add(new BedrockRenderController(identifier, materialsMap, geometryExpression, textureExpressions, List.of(), List.of(), List.of(), ignoreLighting, lightColorMultiplier, uvAnimation, partVisibility));
                 continue;
             }
 
@@ -68,10 +69,28 @@ public class BedrockControllerParser {
             final List<BedrockRenderController.Array> geometries = BedrockRenderController.Array.parse(arrays.getAsJsonObject("geometries"));
             final List<BedrockRenderController.Array> materials = BedrockRenderController.Array.parse(arrays.getAsJsonObject("materials"));
 
-            list.add(new BedrockRenderController(identifier, materialsMap, geometryExpression, textureExpressions, materials, textures, geometries, ignoreLighting, lightColorMultiplier, uvAnimation));
+            list.add(new BedrockRenderController(identifier, materialsMap, geometryExpression, textureExpressions, materials, textures, geometries, ignoreLighting, lightColorMultiplier, uvAnimation, partVisibility));
         }
 
         return list;
+    }
+
+    private static List<BedrockRenderController.BoneVisibility> partVisibility(final JsonElement element) {
+        if (element == null || !element.isJsonArray()) {
+            return List.of();
+        }
+        final List<BedrockRenderController.BoneVisibility> rules = new ArrayList<>();
+        for (final JsonElement rule : element.getAsJsonArray()) {
+            if (!rule.isJsonObject()) {
+                continue;
+            }
+            for (final var entry : rule.getAsJsonObject().entrySet()) {
+                if (entry.getValue().isJsonPrimitive()) {
+                    rules.add(new BedrockRenderController.BoneVisibility(entry.getKey(), entry.getValue().getAsString()));
+                }
+            }
+        }
+        return List.copyOf(rules);
     }
 
     private static BedrockRenderController.UvAnimation uvAnimation(final JsonElement element) {
