@@ -24,6 +24,33 @@ public class BedrockEntityData {
     private final Map<String, String> animations;
     private final Map<String, String> textures;
     private final Map<String, String> geometries;
+    private final List<AnimationController> animationControllers;
+
+    public BedrockEntityData(String identifier, Scripts scripts, List<RenderController> controllers,
+                             Map<String, String> materials, Map<String, String> animations,
+                             Map<String, String> textures, Map<String, String> geometries) {
+        this(identifier, scripts, controllers, materials, animations, textures, geometries, List.of());
+    }
+
+    public record AnimationController(String alias, String identifier) {
+        public static List<AnimationController> parse(final JsonArray array) {
+            if (array == null) {
+                return List.of();
+            }
+            final List<AnimationController> controllers = new ArrayList<>();
+            for (final JsonElement element : array) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                for (final var entry : element.getAsJsonObject().entrySet()) {
+                    if (entry.getValue().isJsonPrimitive() && entry.getValue().getAsJsonPrimitive().isString()) {
+                        controllers.add(new AnimationController(entry.getKey(), entry.getValue().getAsString()));
+                    }
+                }
+            }
+            return List.copyOf(controllers);
+        }
+    }
 
     public record RenderController(String identifier, String condition) {
         public static List<RenderController> parse(final JsonArray array) {
