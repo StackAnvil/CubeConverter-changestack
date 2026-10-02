@@ -1,6 +1,7 @@
 package org.cube.converter.parser.bedrock.controller;
 
 import org.junit.jupiter.api.Test;
+import org.cube.converter.data.bedrock.controller.BedrockRenderController;
 
 import java.util.List;
 
@@ -35,4 +36,27 @@ class BedrockControllerLightingTest {
             """).get(0);
         assertEquals(0.4F, Float.parseFloat(dimmed.lightColorMultiplierExpression()));
     }
+    @Test
+    void retainsIndependentUvComponentsAndIdentityDefaults() {
+        final var explicit = BedrockControllerParser.parse("""
+            {"render_controllers":{"controller.render.uv":{
+                "uv_anim":{"offset":[-0.25,{}],"scale":[false,2.5]}
+            }}}
+            """).get(0).uvAnimation();
+        assertEquals(-0.25F, Float.parseFloat(explicit.offsetU()));
+        assertEquals(0F, Float.parseFloat(explicit.offsetV()));
+        assertEquals(1F, Float.parseFloat(explicit.scaleU()));
+        assertEquals(2.5F, Float.parseFloat(explicit.scaleV()));
+        final var missing = BedrockControllerParser.parse("""
+            {"render_controllers":{"controller.render.default":{}}}
+            """).get(0).uvAnimation();
+        assertEquals(BedrockRenderController.UvAnimation.IDENTITY, missing);
+        final var malformed = BedrockControllerParser.parse("""
+            {"render_controllers":{"controller.render.default":{
+                "uv_anim":{"offset":[0.4],"scale":null}
+            }}}
+            """).get(0).uvAnimation();
+        assertEquals(BedrockRenderController.UvAnimation.IDENTITY, malformed);
+    }
+
 }
