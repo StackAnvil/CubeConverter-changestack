@@ -40,6 +40,38 @@ class JavaItemModelTest {
     }
 
     @Test
+    void retainsModelsThatOmitCubeUvData() {
+        final var geometry = geometry("""
+            {"origin":[-3,2,-3],"size":[6,8,6]},
+            {"origin":[0,0,0],"size":[2,2,2],"uv":[0,0]}
+            """);
+        assertEquals(2, geometry.getParents().get(0).getCubes().size());
+        assertTrue(geometry.getParents().get(0).getCubes().get(0).getUvMap().getUvMap().isEmpty());
+        assertEquals(1, geometry.toJavaItemModel("example:item/actor", RotationType.POST_1_21_11)
+                .compile().getAsJsonArray("elements").size());
+    }
+
+    @Test
+    void usesFaceDimensionsForOmittedUvSizesAndPreservesAuthoredSizes() {
+        final var geometry = geometry("""
+            {"origin":[0,0,0],"size":[2,3,5],"uv":{
+                "north":{"uv":[7,11]},"south":{"uv":[7,11]},
+                "east":{"uv":[7,11]},"west":{"uv":[7,11]},
+                "up":{"uv":[7,11]},"down":{"uv":[7,11]}}},
+            {"origin":[0,0,0],"size":[2,3,5],"uv":{"north":{"uv":[7,11],"uv_size":[-4,6]}}}
+            """);
+        final var cubes = geometry.getParents().get(0).getCubes();
+        final var faces = cubes.get(0).getUvMap().getUvMap();
+        for (final var face : org.cube.converter.util.element.Direction.values()) {
+            final float width = face == org.cube.converter.util.element.Direction.EAST || face == org.cube.converter.util.element.Direction.WEST ? 5 : 2;
+            final float height = face == org.cube.converter.util.element.Direction.UP || face == org.cube.converter.util.element.Direction.DOWN ? 5 : 3;
+            assertArrayEquals(new Float[] {7F, 11F, 7 + width, 11 + height}, faces.get(face));
+        }
+        assertArrayEquals(new Float[] {7F, 11F, 3F, 17F}, cubes.get(1).getUvMap().getUvMap()
+                .get(org.cube.converter.util.element.Direction.NORTH));
+    }
+
+    @Test
     void exportsWhollyInvisibleGeometryWithNoJavaElements() {
         final var geometry = geometry("""
             {"origin":[0,0,0],"size":[2,2,2],"uv":{}}
