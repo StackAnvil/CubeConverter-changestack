@@ -75,7 +75,8 @@ public class BedrockControllerParser {
         return list;
     }
 
-    private static List<BedrockRenderController.BoneVisibility> partVisibility(final JsonElement element) {
+    /** Parses ordered visibility declarations without selecting a renderer or variable scope. */
+    public static List<BedrockRenderController.BoneVisibility> partVisibility(final JsonElement element) {
         if (element == null || !element.isJsonArray()) {
             return List.of();
         }
