@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -87,7 +88,7 @@ class BedrockAttachableRenderingTest {
     }
 
     @Test
-    void recordsDefensivelyCopyNewDeclarationsAndKeepExistingConstructors() {
+    void recordsDefensivelyCopyDeclarationsAndApplyConstructorDefaults() {
         final var visibility = new ArrayList<>(List.of(new BedrockRenderController.BoneVisibility("*", "1")));
         final var controller = new BedrockRenderController("controller.render.worn", List.of(), "", List.of(),
             List.of(), List.of(), List.of(), false, "1", BedrockRenderController.UvAnimation.IDENTITY, visibility);
@@ -104,5 +105,12 @@ class BedrockAttachableRenderingTest {
         assertTrue(new BedrockRenderController("controller.render.worn", List.of(), "", List.of(),
             List.of(), List.of(), List.of(), false, "1", BedrockRenderController.UvAnimation.IDENTITY)
             .partVisibility().isEmpty());
+
+        final var legacyController = new BedrockRenderController("controller.render.worn", List.of(), "", List.of(),
+            List.of(), List.of(), List.of());
+        assertFalse(legacyController.ignoreLighting());
+        assertEquals(1F, Float.parseFloat(legacyController.lightColorMultiplierExpression()));
+        assertEquals(BedrockRenderController.UvAnimation.IDENTITY, legacyController.uvAnimation());
+        assertTrue(legacyController.partVisibility().isEmpty());
     }
 }

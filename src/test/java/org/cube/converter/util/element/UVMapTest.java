@@ -5,6 +5,8 @@ import org.cube.converter.converter.enums.RotationType;
 import org.cube.converter.model.impl.bedrock.BedrockGeometryModel;
 import org.junit.jupiter.api.Test;
 
+import java.util.Locale;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class UVMapTest {
@@ -17,7 +19,7 @@ class UVMapTest {
                           "description":{"identifier":"geometry.rotated","texture_width":64,"texture_height":32},
                           "bones":[{"name":"root","cubes":[{"origin":[0,0,0],"size":[4,6,8],"uv":{
                             "%s":{"uv":[12,10],"uv_size":[-4,6],"uv_rotation":%d}}}]}]}]}
-                        """.formatted(direction.name().toLowerCase(java.util.Locale.ROOT), rotation)).getAsJsonObject();
+                        """.formatted(direction.name().toLowerCase(Locale.ROOT), rotation)).getAsJsonObject();
                 final var original = document.deepCopy();
                 final var geometry = BedrockGeometryModel.fromJson(document).get(0);
                 final var uv = geometry.getParents().get(0).getCubes().get(0).getUvMap();
@@ -33,7 +35,7 @@ class UVMapTest {
                 final var exported = geometry.toJavaItemModel("test:actor", RotationType.POST_1_21_11).compile();
                 final var faces = exported.getAsJsonArray("elements").get(0).getAsJsonObject().getAsJsonObject("faces");
                 assertEquals(1, faces.size());
-                final var face = faces.getAsJsonObject(direction.name().toLowerCase(java.util.Locale.ROOT));
+                final var face = faces.getAsJsonObject(direction.name().toLowerCase(Locale.ROOT));
                 assertEquals(rotation, face.has("rotation") ? face.get("rotation").getAsInt() : 0);
                 assertEquals(original, document);
             }

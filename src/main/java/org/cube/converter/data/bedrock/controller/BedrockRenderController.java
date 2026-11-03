@@ -28,6 +28,13 @@ public record BedrockRenderController(String identifier, List<MaterialAssignment
             ignoreLighting, lightColorMultiplierExpression, uvAnimation, List.of());
     }
 
+    public BedrockRenderController(String identifier, List<MaterialAssignment> materialAssignments,
+                                   String geometryExpression, List<String> textureExpressions,
+                                   List<Array> materials, List<Array> textures, List<Array> geometries) {
+        this(identifier, materialAssignments, geometryExpression, textureExpressions, materials, textures, geometries,
+            false, "1.0", UvAnimation.IDENTITY, List.of());
+    }
+
     public record MaterialAssignment(String pattern, String expression) {
     }
 

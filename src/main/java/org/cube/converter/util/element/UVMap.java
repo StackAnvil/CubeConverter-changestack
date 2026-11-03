@@ -6,6 +6,7 @@ import lombok.Getter;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.cube.converter.util.minecraft.UVUtil;
@@ -71,7 +72,7 @@ public final class UVMap {
 
         final Position3V size = new Position3V(object.getAsJsonArray("size"));
         for (final Direction direction : Direction.values()) {
-            final String name = direction.name().toLowerCase(java.util.Locale.ROOT);
+            final String name = direction.name().toLowerCase(Locale.ROOT);
             if (!uv.has(name)) continue;
             final JsonObject face = uv.getAsJsonObject(name);
             map.uvMap.put(direction, getUVDirection(face, direction, size));
