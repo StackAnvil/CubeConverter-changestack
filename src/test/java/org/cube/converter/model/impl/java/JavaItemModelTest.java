@@ -1,6 +1,6 @@
 package org.cube.converter.model.impl.java;
 
-import com.viaversion.viaversion.libs.gson.JsonObject;
+import com.google.gson.JsonObject;
 import org.cube.converter.converter.enums.RotationType;
 import org.cube.converter.parser.bedrock.geometry.BedrockGeometryParser;
 import org.cube.converter.model.impl.bedrock.BedrockGeometryModel;

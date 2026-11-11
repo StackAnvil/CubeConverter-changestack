@@ -1,0 +1,13 @@
+import org.gradle.api.tasks.bundling.Jar
+
+gradle.beforeProject { project ->
+    project.afterEvaluate {
+        project.version = '1.3-StackAnvil'
+        project.tasks.withType(Jar).configureEach {
+            manifest.attributes 'Implementation-Vendor': 'StackAnvil'
+        }
+        if (project.path == ':vv-json') {
+            project.base.archivesName = 'cubeconverter'
+        }
+    }
+}

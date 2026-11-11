@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.cube.converter.data.bedrock.controller.BedrockRenderController;
 
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -37,6 +39,22 @@ class BedrockControllerLightingTest {
             new BedrockRenderController.MaterialAssignment("*", "Material.final")
         ), controller.materialAssignments());
         assertThrows(UnsupportedOperationException.class, () -> controller.materialAssignments().clear());
+        assertEquals(Map.of("*", "Material.final", "Arm*", "Material.glow"), controller.materialsMap());
+    }
+
+    @Test
+    void legacyMapConstructorsKeepDeclaredMaterialsAndDefaultRenderingControls() {
+        final var materials = new LinkedHashMap<String, String>();
+        materials.put("*", "Material.base");
+        materials.put("Arm*", "Material.glow");
+        final var controller = new BedrockRenderController("controller.render.legacy", materials,
+            "Geometry.default", List.of("Texture.default"), List.of(), List.of(), List.of());
+        materials.clear();
+        assertEquals(List.of(new BedrockRenderController.MaterialAssignment("*", "Material.base"),
+            new BedrockRenderController.MaterialAssignment("Arm*", "Material.glow")), controller.materialAssignments());
+        assertEquals(Map.of("*", "Material.base", "Arm*", "Material.glow"), controller.materialsMap());
+        assertFalse(controller.ignoreLighting());
+        assertEquals(BedrockRenderController.UvAnimation.IDENTITY, controller.uvAnimation());
     }
 
     @Test
