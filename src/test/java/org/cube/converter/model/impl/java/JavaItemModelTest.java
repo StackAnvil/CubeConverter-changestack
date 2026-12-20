@@ -6,19 +6,37 @@ import org.cube.converter.parser.bedrock.geometry.BedrockGeometryParser;
 import org.cube.converter.model.impl.bedrock.BedrockGeometryModel;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class JavaItemModelTest {
 
     @Test
-    void independentConversionsOfTheSameGeometryProduceIdenticalModelJson() {
-        final String cubes = """
-            {"origin":[0,0,0],"size":[2,2,2],"uv":{"north":{"uv":[0,0],"uv_size":[2,2]}}},
-            {"origin":[2,0,0],"size":[2,2,2],"uv":{"south":{"uv":[2,0],"uv_size":[2,2]}}}
-            """;
-        final var first = geometry(cubes).toJavaItemModel("example:item/actor", RotationType.POST_1_21_11);
-        final var second = geometry(cubes).toJavaItemModel("example:item/actor", RotationType.POST_1_21_11);
-        assertEquals(first.compile().toString(), second.compile().toString());
+    void exportsReinsertedCubeLast() {
+        final var geometry = geometry("""
+            {"origin":[0,0,0],"size":[2,2,2],"uv":{"north":{"uv":[0,0]}}},
+            {"origin":[2,0,0],"size":[2,2,2],"uv":{"south":{"uv":[0,0]}}}
+            """);
+        final var cubes = geometry.getParents().get(0).getCubes();
+        final var first = cubes.remove(0);
+        cubes.put(0, first);
+
+        final var model = geometry.toJavaItemModel("example:item/actor", RotationType.POST_1_21_11);
+        final var elements = model.compile().getAsJsonArray("elements");
+        assertTrue(elements.get(0).getAsJsonObject().getAsJsonObject("faces").has("south"));
+        assertTrue(elements.get(1).getAsJsonObject().getAsJsonObject("faces").has("north"));
+    }
+
+    @Test
+    void exportsTextureAndFaceKeysInStableOrder() {
+        final JsonObject model = convert("""
+            {"origin":[0,0,0],"size":[2,2,2],"uv":[0,0]}
+            """);
+        final JsonObject faces = model.getAsJsonArray("elements").get(0).getAsJsonObject().getAsJsonObject("faces");
+        assertEquals(List.of("DOWN", "UP", "NORTH", "SOUTH", "WEST", "EAST"),
+                List.copyOf(model.getAsJsonObject("textures").keySet()));
+        assertEquals(List.of("down", "up", "north", "south", "west", "east"), List.copyOf(faces.keySet()));
     }
 
     @Test
@@ -137,6 +155,17 @@ class JavaItemModelTest {
             final String key = face.getValue().getAsJsonObject().get("texture").getAsString().substring(1);
             assertEquals("example:item/actor", model.getAsJsonObject("textures").get(key).getAsString());
         }
+    }
+
+    @Test
+    void independentConversionsOfTheSameGeometryProduceIdenticalModelJson() {
+        final String cubes = """
+            {"origin":[0,0,0],"size":[2,2,2],"uv":{"north":{"uv":[0,0],"uv_size":[2,2]}}},
+            {"origin":[2,0,0],"size":[2,2,2],"uv":{"south":{"uv":[2,0],"uv_size":[2,2]}}}
+            """;
+        final var first = geometry(cubes).toJavaItemModel("example:item/actor", RotationType.POST_1_21_11);
+        final var second = geometry(cubes).toJavaItemModel("example:item/actor", RotationType.POST_1_21_11);
+        assertEquals(first.compile().toString(), second.compile().toString());
     }
 
     private static JsonObject convert(final String cubes) {
