@@ -10,6 +10,8 @@ import org.cube.converter.util.element.Position3V;
 import org.cube.converter.util.legacy.RotationUtil;
 import org.cube.converter.util.math.Pair;
 import org.cube.converter.util.math.matrix.MatrixUtil;
+import org.joml.Matrix4d;
+import org.joml.Vector3d;
 
 import java.util.*;
 
@@ -21,8 +23,12 @@ public class FormatConverter {
             final Parent parent = old.clone();
 
             final List<Pair<Position3V, Position3V>> rotations = new ArrayList<>();
-            Parent next = parent;
+            final Set<Parent> visited = new HashSet<>();
+            Parent next = old;
             while (next != null) {
+                if (!visited.add(next)) {
+                    throw new IllegalArgumentException("Cyclic bone hierarchy at " + next.getName());
+                }
                 rotations.add(new Pair<>(next.getPivot(), next.getRotation()));
 
                 final String name = next.getParent();
@@ -45,9 +51,29 @@ public class FormatConverter {
                 final Cube cube = entry.getValue();
 
                 cube.inflate();
-                final JavaItemModel model = new JavaItemModel(texture, geometry.getTextureSize(), MatrixUtil.toTransform(rotations, cube));
+                // Keep model-space positions when possible. For distant cubes,
+                // move the center into the transform before applying rotations.
+                final Position3V position = cube.getPosition();
+                final Position3V size = cube.getSize();
+                final Position3V from = position.asJavaPosition(size);
+                final Position3V offset;
+                float scale = 1;
+                if (from.getJavaOverlap().isZero() && from.add(size).getJavaOverlap().isZero()) {
+                    offset = Position3V.zero();
+                } else {
+                    final Position3V half = size.multiply(0.5F, 0.5F, 0.5F);
+                    offset = position.add(half);
+                    // Centered elements have 24 horizontal units and 16 below Y=0.
+                    scale = Math.max(1, Math.max(Math.abs(half.getY()) / 16,
+                            Math.max(Math.abs(half.getX()), Math.abs(half.getZ())) / 24));
+                    if (scale > 1) {
+                        scale = Math.nextUp(scale);
+                        size.scale(1 / scale);
+                    }
+                    position.set(-size.getX() / 2, -size.getY() / 2, -size.getZ() / 2);
+                }
+                final JavaItemModel model = new JavaItemModel(texture, geometry.getTextureSize(), MatrixUtil.toTransform(rotations, cube, offset, scale));
                 cube.getRotation().set(0, 0, 0);
-                cube.getPosition().set(8 - cube.getSize().getX() / 2, 0, 8 - cube.getSize().getZ() / 2);
                 cube.getPivot().setX(-cube.getPivot().getX());
 
                 final Parent newParent = new Parent("parent", Position3V.zero(), Position3V.zero());
@@ -72,17 +98,25 @@ public class FormatConverter {
     }
 
     public static JavaItemModel geometryToItemModel(final Map<Direction, String> textureMap, final BedrockGeometryModel geometry, final RotationType type) {
-        final Position3V min = new Position3V(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE), max = new Position3V(0, 0, 0);
-        boolean hasBounds = false;
+        float scale = 1;
+
+        final Map<String, Parent> bones = new HashMap<>();
+        for (final Parent bone : geometry.getParents()) {
+            bones.putIfAbsent(bone.getName(), bone);
+        }
 
         final List<Parent> parents = new ArrayList<>();
         for (final Parent old : geometry.getParents()) {
             final Parent parent = old.clone();
+            final Matrix4d pose = bonePose(old, bones);
 
             for (Map.Entry<Integer, Cube> entry : parent.getCubes().entrySet()) {
                 final Cube cube = entry.getValue();
 
                 cube.inflate();
+                if (pose != null) {
+                    applyBonePose(cube, pose);
+                }
                 cube.getPivot().setX(-cube.getPivot().getX());
 
                 if (type != RotationType.POST_1_21_6 && type != RotationType.PRE_1_21_6 && type != RotationType.POST_1_21_11) {
@@ -103,19 +137,64 @@ public class FormatConverter {
                     cube.getRotation().setY(-cube.getRotation().getY());
                 }
 
-                calculateMinMax(cube, min, max);
-                hasBounds = true;
+                if (cube.getUvMap().getUvMap().values().stream().anyMatch(Objects::nonNull)) {
+                    final Position3V from = cube.getPosition();
+                    scale = Math.min(scale, Math.min(fit(from), fit(from.add(cube.getSize()))));
+                }
             }
 
             parents.add(parent);
         }
 
-        final float scale = hasBounds ? calculateMinSize(min, max) : 1;
         final JavaItemModel model = new JavaItemModel(textureMap, geometry.getTextureSize());
         model.getParents().addAll(parents);
 
-        scale(model, scale);
+        // Position and size round independently before the client adds them.
+        // Leave room for that last addition at the inclusive coordinate limit.
+        scale(model, scale < 1 ? Math.nextDown(scale) : scale);
         return model;
+    }
+
+    private static Matrix4d bonePose(Parent bone, final Map<String, Parent> bones) {
+        final Set<Parent> visited = new HashSet<>();
+        Matrix4d pose = null;
+        while (bone != null) {
+            if (!visited.add(bone)) {
+                throw new IllegalArgumentException("Cyclic bone hierarchy at " + bone.getName());
+            }
+            if (!bone.getRotation().isZero()) {
+                final Position3V pivot = bone.getPivot();
+                final Matrix4d local = rotate(new Matrix4d().translate(-pivot.getX(), pivot.getY(), pivot.getZ()), bone.getRotation())
+                        .translate(pivot.getX(), -pivot.getY(), -pivot.getZ());
+                pose = pose == null ? local : local.mul(pose);
+            }
+            final String name = bone.getParent();
+            bone = name == null || name.isEmpty() ? null : bones.get(name);
+        }
+        return pose;
+    }
+
+    private static Matrix4d rotate(final Matrix4d matrix, final Position3V angles) {
+        // Java applies X, then Y, then Z. Use Java axis signs before composing.
+        return matrix.rotateZYX(Math.toRadians(angles.getZ()), Math.toRadians(-angles.getY()), Math.toRadians(-angles.getX()));
+    }
+
+    private static void applyBonePose(final Cube cube, final Matrix4d pose) {
+        // Move the pivot and unrotated box together. The element rotation then
+        // applies the local cube rotation followed by all ancestor rotations.
+        final Position3V pivot = cube.getPivot();
+        final Vector3d moved = pose.transformPosition(-pivot.getX(), pivot.getY(), pivot.getZ(), new Vector3d());
+        final Position3V target = new Position3V((float) -moved.x, (float) moved.y, (float) moved.z);
+        cube.getPosition().set(cube.getPosition().add(target.subtract(pivot)));
+        pivot.set(target);
+
+        final Matrix4d rotation = rotate(new Matrix4d(pose), cube.getRotation());
+        final double cosY = Math.hypot(rotation.m00(), rotation.m01());
+        final double y = Math.atan2(-rotation.m02(), cosY);
+        // At +/-90 degrees only the combined X/Z rotation is observable.
+        final double x = cosY < 1E-10 ? 0 : Math.atan2(rotation.m12(), rotation.m22());
+        final double z = cosY < 1E-10 ? Math.atan2(-rotation.m10(), rotation.m11()) : Math.atan2(rotation.m01(), rotation.m00());
+        cube.getRotation().set((float) -Math.toDegrees(x), (float) -Math.toDegrees(y), (float) Math.toDegrees(z));
     }
 
     private static void scale(final JavaItemModel model, final float scale) {
@@ -134,29 +213,12 @@ public class FormatConverter {
         cube.getPivot().scale(scale);
     }
 
-    private static void calculateMinMax(final Cube cube, final Position3V min, final Position3V max) {
-        final Position3V from = cube.getPosition().asJavaPosition(cube.getSize());
-        final Position3V to = from.add(cube.getSize());
-        // A negative size, often paired with a negative inflate for an inside-out layer, puts "from" above "to".
-        min.setX(Math.min(min.getX(), Math.min(from.getX(), to.getX())));
-        min.setY(Math.min(min.getY(), Math.min(from.getY(), to.getY())));
-        min.setZ(Math.min(min.getZ(), Math.min(from.getZ(), to.getZ())));
-        max.setX(Math.max(max.getX(), Math.max(from.getX(), to.getX())));
-        max.setY(Math.max(max.getY(), Math.max(from.getY(), to.getY())));
-        max.setZ(Math.max(max.getZ(), Math.max(from.getZ(), to.getZ())));
-    }
-
-    // I can't remember how the fuck this size calculation even works, but it works.
-    private static float calculateMinSize(final Position3V min, final Position3V max) {
-        final Position3V overlapMin = min.getJavaOverlap(), overlapMax = max.getJavaOverlap();
-        final Position3V totalOverlap = overlapMin.add(overlapMax);
-        final float maxSize = Math.max(totalOverlap.getY(), totalOverlap.getX() + totalOverlap.getZ());
-        float division = 32;
-        if ((totalOverlap.getY() == maxSize && min.getY() < 0 || totalOverlap.getY() != maxSize && (min.getX() < 0 || min.getZ() < 0))) {
-            division = 16;
-        }
-
-        return maxSize == 0 ? 1 : Math.min(1, division / (maxSize + 48));
+    private static float fit(final Position3V point) {
+        // Java adds (8, 0, 8) after scaling. Both horizontal axes have 24 units
+        // in either direction, while Y has 16 below the origin and 32 above it.
+        final float horizontal = Math.max(Math.abs(point.getX()), Math.abs(point.getZ()));
+        final float vertical = point.getY() < 0 ? -point.getY() * 2 : point.getY();
+        return Math.min(24 / Math.max(24, horizontal), 32 / Math.max(32, vertical));
     }
 
     // Find the largest angle and use that one.
