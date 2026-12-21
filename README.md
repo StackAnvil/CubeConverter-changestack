@@ -19,7 +19,7 @@ repositories {
 }
 
 // Standard Gson types (com.google.gson).
-implementation 'com.github.oryxel1.CubeConverter:cubeconverter:<version>'
+implementation 'com.github.AlexProgrammerDE.CubeConverter:cubeconverter:<version>'
 ```
 
 For ViaVersion Gson types (`com.viaversion.viaversion.libs.gson`), use this dependency instead:
@@ -31,10 +31,15 @@ repositories {
     maven { url = 'https://repo.viaversion.com' }
 }
 
-implementation 'com.github.oryxel1.CubeConverter:vv-json:<version>'
+implementation 'com.github.AlexProgrammerDE.CubeConverter:vv-json:<version>'
 ```
 
-Use the named artifact. The JitPack repository dependency (`com.github.oryxel1:CubeConverter:<version>`) can include both modules.
+Starting with 1.4.1, `vv-json` uses ViaVersion Common only at compile time and in tests.
+Declare `viaversion-common` in your project to compile against its Gson types.
+If your host supplies ViaVersion at runtime, use `compileOnly`. Otherwise, use `implementation`.
+Keep transitive dependencies enabled on `vv-json` so Gradle includes JOML.
+
+Use the named artifact. The JitPack repository dependency (`com.github.AlexProgrammerDE:CubeConverter:<version>`) can include both modules.
 The two artifacts define the same CubeConverter classes and cannot share a classpath.
 Existing dependencies pinned to commits on the `vv-json` branch remain valid.
 
