@@ -51,12 +51,16 @@ public final class BoneGeometry {
     }
 
     public List<TextureMesh> textureMeshes() {
+        return textureMeshes(false);
+    }
+
+    public List<TextureMesh> textureMeshes(boolean defaultPixelDepth) {
         final List<TextureMesh> result = new ArrayList<>();
         if (fields.get("texture_meshes") instanceof JsonArray meshes) {
             for (JsonElement element : meshes) {
                 if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
                     result.add(new TextureMesh(element.getAsString(), Position3V.zero(), Position3V.zero(),
-                            new Position3V(1, 1, 1), Position3V.zero(), false));
+                            new Position3V(1, 1, 1), Position3V.zero(), defaultPixelDepth));
                     continue;
                 }
                 final JsonObject mesh = element.getAsJsonObject();
@@ -64,7 +68,7 @@ public final class BoneGeometry {
                 final float uniform = scale != null && scale.isJsonPrimitive() ? scale.getAsFloat() : 1;
                 result.add(new TextureMesh(mesh.get("texture").getAsString(), vector(mesh, "position"), vector(mesh, "rotation"),
                         scale instanceof JsonArray values ? new Position3V(values) : new Position3V(uniform, uniform, uniform),
-                        vector(mesh, "local_pivot"), mesh.has("use_pixel_depth") && mesh.get("use_pixel_depth").getAsBoolean()));
+                        vector(mesh, "local_pivot"), mesh.has("use_pixel_depth") ? mesh.get("use_pixel_depth").getAsBoolean() : defaultPixelDepth));
             }
         }
         return result;
@@ -76,43 +80,11 @@ public final class BoneGeometry {
 
     /** Resolve independent position, normal and UV indices into triangles or quads with normalized UVs. */
     public List<List<Vertex>> polygons(float width, float height) {
-        if (!(fields.get("poly_mesh") instanceof JsonObject mesh)) return List.of();
-        final boolean normalized = mesh.has("normalized_uvs") && mesh.get("normalized_uvs").getAsBoolean();
-        if (!normalized && (!(width > 0) || !(height > 0))) throw new IllegalArgumentException("Invalid mesh texture size");
-        final JsonElement polys = mesh.get("polys");
-        final List<List<Vertex>> result = new ArrayList<>();
-        if (polys instanceof JsonArray polygons) {
-            for (JsonElement polygon : polygons) {
-                final JsonArray corners = polygon.getAsJsonArray();
-                if (corners.size() != 3 && corners.size() != 4) throw new IllegalArgumentException("Expected a triangle or quad");
-                final List<Vertex> vertices = new ArrayList<>(corners.size());
-                for (JsonElement corner : corners) {
-                    final JsonArray indices = corner.getAsJsonArray();
-                    vertices.add(vertex(mesh, indices.get(0).getAsInt(), indices.get(1).getAsInt(), indices.get(2).getAsInt(),
-                            normalized ? 1 : width, normalized ? 1 : height));
-                }
-                result.add(vertices);
-            }
-        } else {
-            final int size = switch (polys.getAsString()) {
-                case "tri_list" -> 3;
-                case "quad_list" -> 4;
-                default -> throw new IllegalArgumentException("Unknown polygon layout " + polys);
-            };
-            final int count = mesh.getAsJsonArray("positions").size();
-            if (count % size != 0) throw new IllegalArgumentException("Incomplete polygon");
-            for (int i = 0; i < count; i++) {
-                if (i % size == 0) result.add(new ArrayList<>(size));
-                result.get(result.size() - 1).add(vertex(mesh, i, i, i, normalized ? 1 : width, normalized ? 1 : height));
-            }
-        }
-        return result;
+        return polygons(width, height, Integer.MAX_VALUE, Integer.MAX_VALUE);
     }
 
-    private static Vertex vertex(JsonObject mesh, int position, int normal, int uv, float width, float height) {
-        final JsonArray coords = mesh.getAsJsonArray("uvs").get(uv).getAsJsonArray();
-        return new Vertex(new Position3V(mesh.getAsJsonArray("positions").get(position).getAsJsonArray()),
-                new Position3V(mesh.getAsJsonArray("normals").get(normal).getAsJsonArray()),
-                coords.get(0).getAsFloat() / width, coords.get(1).getAsFloat() / height);
+    public List<List<Vertex>> polygons(float width, float height, int maxVertices, int maxFaces) {
+        if (!(fields.get("poly_mesh") instanceof JsonObject source)) return List.of();
+        return PolygonMesh.read(source, width, height, maxVertices, maxFaces).polygons();
     }
 }

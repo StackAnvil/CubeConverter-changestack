@@ -7,3 +7,4 @@ apply from: file('gradle/stackanvil.settings.gradle')
 rootProject.name = 'cubeconverter'
 
 include 'vv-json'
+include 'core'
