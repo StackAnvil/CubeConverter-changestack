@@ -12,7 +12,6 @@ import org.cube.converter.model.GeneralModel;
 import org.cube.converter.util.element.Direction;
 import org.cube.converter.util.element.Position2V;
 import org.cube.converter.util.element.Position3V;
-import org.cube.converter.util.math.MathUtil;
 import org.cube.converter.util.minecraft.Transformation;
 
 import java.util.ArrayList;
@@ -20,6 +19,7 @@ import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 
 @Getter
 @Setter
@@ -117,7 +117,10 @@ public final class JavaItemModel extends GeneralModel {
                     for (var faceEntry : faces.entrySet()) {
                         final JsonObject authored = original.getAsJsonObject("faces").getAsJsonObject(faceEntry.getKey());
                         if (authored == null) continue;
+                        final Direction side = Direction.valueOf(faceEntry.getKey().toUpperCase(Locale.ROOT));
+                        final String material = cube.getUvMap().getMaterialInstances().get(side);
                         authored.entrySet().forEach(field -> {
+                            if (field.getKey().equals("texture") && material != null && materialTextures.containsKey(material)) return;
                             if (!field.getKey().equals("uv") && !field.getKey().equals("rotation")) {
                                 faceEntry.getValue().getAsJsonObject().add(field.getKey(), field.getValue().deepCopy());
                             }
@@ -178,7 +181,10 @@ public final class JavaItemModel extends GeneralModel {
             final JsonArray array = new JsonArray(4);
             for (int i = 0; i < 4; i++) {
                 final float dimension = i % 2 == 0 ? textureWidth : textureHeight;
-                array.add(automatic == null ? MathUtil.clamp(uv[i] * 16 / dimension, 0f, 16f) : automatic[i]);
+                final float coordinate = automatic == null ? (float) (uv[i] * 16D / dimension) : automatic[i];
+                // Extreme box dimensions can overflow during UV expansion. Keep the finite edge
+                // fallback for those endpoints without clipping valid coordinates.
+                array.add(Float.isFinite(coordinate) ? coordinate : coordinate > 0 ? 16F : 0F);
             }
 
             faceDirection.add("uv", array);
