@@ -21,7 +21,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
-@ReflectionSupport(ReflectionSupport.Level.NATIVE_ONLY)
-package net.pistonmaster.cubeconverter.molang.parser.util.network;
-
-import com.google.j2objc.annotations.ReflectionSupport;
+/**
+ * Package containing classes related to lexicographical
+ * analysis of Molang code.
+ *
+ * <p>This means converting simple text, to a stream of
+ * tokens, e.g. (1 + 2 + 3) -> (double plus double plus double),
+ * or ('hello'.length()) -> (string dot identifier lparen rparen)</p>
+ *
+ * @since 3.0.0
+ */
+package net.pistonmaster.cubeconverter.molang.lexer;

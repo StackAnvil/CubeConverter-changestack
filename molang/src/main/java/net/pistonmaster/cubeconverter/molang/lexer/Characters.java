@@ -21,8 +21,25 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
-package net.pistonmaster.cubeconverter.molang.runtime.binding;
+package net.pistonmaster.cubeconverter.molang.lexer;
 
-public interface Lazy<T> {
-    T get();
+import org.jetbrains.annotations.ApiStatus;
+
+/**
+ * Utility class holding utility static
+ * methods for working with character
+ * tokens
+ */
+@ApiStatus.Internal
+final class Characters {
+    private Characters() {
+    }
+
+    public static boolean isValidForWordStart(final int c) {
+        return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '_';
+    }
+
+    public static boolean isValidForWordContinuation(final int c) {
+        return isValidForWordStart(c) || Character.isDigit(c);
+    }
 }

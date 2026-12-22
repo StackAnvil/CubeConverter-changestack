@@ -31,7 +31,6 @@ import net.pistonmaster.cubeconverter.molang.parser.ast.TernaryConditionalExpres
 import net.pistonmaster.cubeconverter.molang.parser.ast.UnaryExpression;
 import net.pistonmaster.cubeconverter.molang.runtime.ExecutionContext;
 import net.pistonmaster.cubeconverter.molang.runtime.ExpressionInterpreter;
-import net.pistonmaster.cubeconverter.molang.runtime.MolangInterpreter;
 import net.pistonmaster.cubeconverter.molang.runtime.Scope;
 import net.pistonmaster.cubeconverter.molang.runtime.value.ArrayValue;
 import net.pistonmaster.cubeconverter.molang.runtime.value.Function;
@@ -70,7 +69,7 @@ final class MoLangControlFlow {
     static final String STORE = "\0viabedrock_store";
     static final String EXECUTE_SCOPE = "\0viabedrock_scope";
     private static final Set<String> RANDOM_MATH = Set.of("random", "random_integer", "die_roll", "die_roll_integer");
-    private static final ObjectValue CONSTANT_MATH = MoLangMath.extend((ObjectValue) MolangInterpreter.standard().scope().get("math"));
+    private static final ObjectValue CONSTANT_MATH = MoLangMath.extend((ObjectValue) Scope.standard().get("math"));
     private static final int LOOP_LIMIT = 16384;
     private static final Function.Argument EMPTY_ARGUMENT = new Function.Argument() {
         @Override
@@ -240,11 +239,20 @@ final class MoLangControlFlow {
         return false;
     }
 
-    /** Evaluate native numeric constants without changing the result pointer. */
+    /**
+     * Fold literal subtrees only after deciding which operations update Bedrock's result slot.
+     * Math bindings can differ between scopes that share the same compiled expression.
+     */
     private static Expression quiet(final Expression expression) {
         if (expression instanceof BinaryExpression binary) {
             final Expression left = quiet(binary.left());
             final Expression right = quiet(binary.right());
+            if (left instanceof FloatExpression a && right instanceof FloatExpression b) {
+                final float value = fold(binary.op(), a.value(), b.value());
+                if (literal(value)) {
+                    return FloatExpression.of(value);
+                }
+            }
             if (binary.op() == BinaryExpression.Op.EQ || binary.op() == BinaryExpression.Op.NEQ) {
                 final Expression equality = call(EQUAL, List.of(left, right));
                 return binary.op() == BinaryExpression.Op.EQ ? equality : new UnaryExpression(UnaryExpression.Op.LOGICAL_NEGATION, equality);
@@ -252,16 +260,51 @@ final class MoLangControlFlow {
             return new BinaryExpression(binary.op(), left, right);
         }
         if (expression instanceof UnaryExpression unary) {
-            return new UnaryExpression(unary.op(), quiet(unary.expression()));
+            final Expression operand = quiet(unary.expression());
+            if (operand instanceof FloatExpression number) {
+                final float value = unary.op() == UnaryExpression.Op.LOGICAL_NEGATION
+                        ? (number.value() == 0F ? 1F : 0F) : -number.value();
+                if (literal(value)) {
+                    return FloatExpression.of(value);
+                }
+            }
+            return new UnaryExpression(unary.op(), operand);
         }
         if (expression instanceof TernaryConditionalExpression conditional) {
-            return new TernaryConditionalExpression(quiet(conditional.condition()),
-                quiet(conditional.trueExpression()), quiet(conditional.falseExpression()));
+            final Expression condition = quiet(conditional.condition());
+            if (condition instanceof FloatExpression number) {
+                return quiet(number.value() != 0F ? conditional.trueExpression() : conditional.falseExpression());
+            }
+            return new TernaryConditionalExpression(condition, quiet(conditional.trueExpression()), quiet(conditional.falseExpression()));
         }
         if (expression instanceof CallExpression function) {
             return new CallExpression(function.function(), function.arguments().stream().map(MoLangControlFlow::quiet).toList());
         }
         return expression;
+    }
+
+    private static boolean literal(final float value) {
+        // FloatExpression caches both signs of zero as +0. Keep -0 and overflow in the runtime arithmetic.
+        return Float.isFinite(value) && Float.floatToRawIntBits(value) != Float.floatToRawIntBits(-0F);
+    }
+
+    private static float fold(final BinaryExpression.Op op, final float left, final float right) {
+        return switch (op) {
+            case ADD -> left + right;
+            case SUB -> left - right;
+            case MUL -> left * right;
+            case DIV -> right == 0F ? 0F : left / right;
+            case LT -> left < right ? 1F : 0F;
+            case LTE -> left <= right ? 1F : 0F;
+            case GT -> left > right ? 1F : 0F;
+            case GTE -> left >= right ? 1F : 0F;
+            case EQ -> left == right ? 1F : 0F;
+            case NEQ -> left != right ? 1F : 0F;
+            case AND -> left != 0F && right != 0F ? 1F : 0F;
+            case OR -> left != 0F || right != 0F ? 1F : 0F;
+            case CONDITIONAL -> left != 0F ? right : 0F;
+            case ASSIGN, ARROW, NULL_COALESCE -> throw new IllegalArgumentException("Not a constant operator: " + op);
+        };
     }
 
     private static Expression load(final Expression expression) {
@@ -403,7 +446,6 @@ final class MoLangControlFlow {
                 }
             }
             final ExpressionInterpreter<Void> evaluator = new ExpressionInterpreter<>(null, scope);
-            evaluator.warnOnReflectiveFunctionUsage(false);
             for (final Expression expression : expressions) {
                 value = expression.visit(evaluator);
             }
@@ -1404,7 +1446,6 @@ final class MoLangControlFlow {
         public Value eval(final Expression expression) {
             if (this.interpreter == null) {
                 this.interpreter = new ExpressionInterpreter<>(null, this.scope);
-                this.interpreter.warnOnReflectiveFunctionUsage(false);
             }
             final Value value = this.interpreter.eval(expression);
             if (this.interpreter.flag() != null) {
