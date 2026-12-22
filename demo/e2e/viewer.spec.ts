@@ -1,14 +1,46 @@
 import { strToU8, zipSync, unzipSync } from "fflate";
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { Viewer } from "../src/runtime";
 
-test("scrub and inspect a pose while exporting the original model", async ({ page }) => {
+test("compiled poses retain their matrices across animation samples", () => {
+  const viewer = new Viewer(
+    JSON.stringify({
+      format_version: "1.12.0",
+      "minecraft:geometry": [
+        {
+          description: { identifier: "geometry.test", texture_width: 16, texture_height: 16 },
+          bones: [{ name: "arm", pivot: [2, 0, 0] }],
+        },
+      ],
+    }),
+    0,
+  );
+  viewer.animate(
+    JSON.stringify({
+      bones: { arm: { position: [0, "q.anim_time * q.ground_speed", 0], scale: 2 } },
+    }),
+  );
+  const pose = (time: number, speed: number) =>
+    viewer.sample(time, speed, {}).poses["geometry.test"][0];
+  const first = pose(1, 3);
+  for (let i = 1; i < 100; i++) pose(1 + i / 100, 4);
+  expect(pose(2, 4)[13]).toBe(8);
+  expect(first).toBeInstanceOf(Float32Array);
+  expect(first[12]).toBe(-2);
+  expect(first[13]).toBe(3);
+});
+
+test("scrub and inspect a pose while exporting the original model", async ({ page, baseURL }) => {
   const errors: string[] = [];
-  // Some static hosts always return 200. CheerpJ must seek in local JARs.
-  const ranges: string[] = [];
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname.startsWith("/java/") && request.headers().range)
-      ranges.push(request.url());
+  // The bundled example must work with only the files served by the site.
+  const unexpected: string[] = [];
+  await page.route(/^https?:/, (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === new URL(baseURL!).origin && !url.pathname.endsWith(".jar"))
+      return route.continue();
+    unexpected.push(url.href);
+    return route.abort();
   });
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("/?example=pip");
@@ -35,7 +67,7 @@ test("scrub and inspect a pose while exporting the original model", async ({ pag
   const item = JSON.parse(await readFile(await (await download).path(), "utf8"));
   expect(item.elements).toHaveLength(17);
   await expect(page.getByRole("alert")).toHaveCount(0);
-  expect(ranges).toEqual([]);
+  expect(unexpected).toEqual([]);
   expect(errors).toEqual([]);
 });
 
@@ -1103,4 +1135,50 @@ test("Java model import retains implicit UVs, aliases and display transforms", a
   });
   expect(item.textures).toMatchObject(model.textures);
   expect(item.display).toEqual(model.display);
+});
+
+test("a wrapped pack replaces geometry and loads TGA textures from a selected subpack", async ({
+  page,
+}) => {
+  const model = (name: string) =>
+    strToU8(
+      JSON.stringify({
+        format_version: "1.12.0",
+        "minecraft:geometry": [
+          {
+            description: { identifier: "geometry." + name, texture_width: 1, texture_height: 1 },
+            bones: [{ name: "body", cubes: [{ origin: [0, 0, 0], size: [1, 1, 1], uv: [0, 0] }] }],
+          },
+        ],
+      }),
+    );
+  const pack = zipSync({
+    "wrap/manifest.json": strToU8(
+      JSON.stringify({
+        header: { uuid: "eca21e70-23dd-4e8f-8562-98ef4614733f", version: [1, 0, 0] },
+        subpacks: [{ folder_name: "winter/high" }],
+      }),
+    ),
+    "wrap/models/body.json": model("base"),
+    "wrap/subpacks/winter/high/models/body.json": model("winter"),
+    "wrap/subpacks/winter/high/textures/winter.tga": new Uint8Array([
+      0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0, 128, 0, 0, 255,
+    ]),
+  });
+  await page.goto("/?example=pip");
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({
+      name: "winter.mcpack",
+      mimeType: "application/zip",
+      buffer: Buffer.from(pack),
+    });
+  await expect(page.locator("small")).toContainText("geometry.base");
+  await page.getByLabel("Subpack 1").selectOption("winter/high");
+  await expect(page.locator("small")).toContainText("geometry.winter");
+  await expect(page.getByLabel("Texture", { exact: true }).locator("option:checked")).toContainText(
+    "winter.tga",
+  );
+  await page.getByLabel("Subpack 1").selectOption("");
+  await expect(page.locator("small")).toContainText("geometry.base");
 });
