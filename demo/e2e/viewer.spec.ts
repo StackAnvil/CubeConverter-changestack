@@ -1,0 +1,727 @@
+import { strToU8, zipSync, unzipSync } from "fflate";
+import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+
+test("scrub and inspect a pose while exporting the original model", async ({ page }) => {
+  const errors: string[] = [];
+  // Some static hosts always return 200. CheerpJ must seek in local JARs.
+  const ranges: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/java/") && request.headers().range)
+      ranges.push(request.url());
+  });
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto("/?example=pip");
+  await expect(page.locator("small")).toContainText("geometry.pip", { timeout: 90000 });
+  const slider = page.getByRole("slider", { name: "Time" });
+  await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Pause" }).click();
+  await slider.press("Home");
+  await expect(page.locator(".time output")).toContainText("0.00 / 4.00");
+  const canvas = page.locator("canvas");
+  const start = await canvas.screenshot();
+  await slider.evaluate((node: HTMLInputElement) => {
+    node.value = "1";
+    node.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(page.locator(".time output")).toContainText("1.00 / 4.00");
+  expect(await canvas.screenshot()).not.toEqual(start);
+  await page.getByRole("button", { name: "MoLang" }).click();
+  await page.getByRole("button", { name: "Evaluate" }).click();
+  await expect(page.locator("aside output")).toHaveText("1");
+  await page.getByRole("button", { name: "Play" }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export Java" }).click();
+  const item = JSON.parse(await readFile(await (await download).path(), "utf8"));
+  expect(item.elements).toHaveLength(17);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(ranges).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("recover from an invalid archive and open a model with a separate clip", async ({ page }) => {
+  await page.goto("/");
+  const files = page.locator("input[type=file]");
+  await files.setInputFiles({
+    name: "empty.zip",
+    mimeType: "application/zip",
+    buffer: Buffer.from(zipSync({})),
+  });
+  await expect(page.getByRole("alert")).toContainText("geometry JSON");
+  const json = (value: unknown) => strToU8(JSON.stringify(value));
+  const pack = zipSync({
+    "manifest.json": json({
+      header: { uuid: "eca21e70-23dd-4e8f-8562-98ef4614733f", version: [1, 0, 0] },
+    }),
+    "models/test.geo.json": json({
+      format_version: "1.12.0",
+      "minecraft:geometry": [
+        {
+          description: { identifier: "geometry.test", texture_width: 16, texture_height: 16 },
+          bones: [
+            {
+              name: "body",
+              pivot: [0, 0, 0],
+              cubes: [{ origin: [0, 0, 0], size: [2, 2, 2], uv: [0, 0] }],
+            },
+          ],
+        },
+      ],
+    }),
+    "animations/test.json": json({
+      animations: {
+        "animation.test.move": { animation_length: 3, bones: { body: { position: [0, 1, 0] } } },
+      },
+    }),
+  });
+  await files.setInputFiles({
+    name: "test.mcpack",
+    mimeType: "application/zip",
+    buffer: Buffer.from(pack),
+  });
+  await expect(page.locator("small")).toContainText("geometry.test", { timeout: 90000 });
+  await expect(page.locator(".time output")).toContainText("/ 3.00 s");
+  await page.getByLabel("Animation", { exact: true }).selectOption({ label: "Bind pose" });
+  await expect(page.locator(".time output")).toContainText("/ 0.00 s");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("share, export and reopen gallery models", async ({ page }) => {
+  await page.goto("/?example=dragon");
+  const stats = page.locator("small");
+  await expect(stats).toContainText("geometry.dragon", { timeout: 90000 });
+  const gallery = page.getByRole("navigation", { name: "Example models" });
+  for (const id of ["dragon", "chest", "golem", "crystal", "sword", "chair", "scout", "pip"]) {
+    await gallery.locator('a[href="?example=' + id + '"]').click();
+    await expect(stats).toContainText("geometry." + id);
+    await expect(page).toHaveURL("/?example=" + id);
+    await expect(page.getByRole("slider", { name: "Time" })).toBeEnabled();
+    const download = page.waitForEvent("download", { timeout: 10000 });
+    await page.getByRole("button", { name: "Export Java" }).click();
+    const item = JSON.parse(await readFile(await (await download).path(), "utf8"));
+    expect(item.elements.length).toBeGreaterThan(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  }
+  await page.goBack();
+  await expect(stats).toContainText("geometry.scout");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download .mcpack" }).click();
+  const file = await download;
+  await gallery.getByText("Pip").click();
+  await page.locator("input[type=file]").setInputFiles({
+    name: file.suggestedFilename(),
+    mimeType: "application/zip",
+    buffer: await readFile(await file.path()),
+  });
+  await expect(stats).toContainText("geometry.scout");
+  await expect(page.getByLabel("Animation", { exact: true }).locator("option:checked")).toHaveText(
+    "Entity playback",
+  );
+  await page
+    .getByLabel("Animation", { exact: true })
+    .selectOption({ label: "animation.scout.demo" });
+  await expect(page.getByLabel("Animation", { exact: true })).toHaveValue("0");
+  await expect(page.getByLabel("Texture", { exact: true })).toHaveValue("0");
+  await expect(page).toHaveURL("/");
+});
+
+test("social previews and search metadata work without JavaScript", async ({ browser }) => {
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  try {
+    await page.goto("/?example=dragon");
+    const home = "https://cubeconverter.pistonmaster.net/";
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", home);
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute("content", home);
+    for (const selector of ['meta[property="og:image"]', 'meta[name="twitter:image"]'])
+      await expect(page.locator(selector)).toHaveAttribute("content", home + "social.png");
+    const app = JSON.parse(await page.locator('script[type="application/ld+json"]').innerText());
+    expect(app.url).toBe(home);
+    const discord = JSON.parse(
+      await page.locator('script[id="discord:component-embed"]').innerText(),
+    );
+    expect(discord.component.components[2].components[0].url).toBe(home);
+    const image = await page.request.get("/social.png");
+    expect(image.headers()["content-type"]).toBe("image/png");
+    expect(await (await page.request.get("/robots.txt")).text()).toContain(home + "sitemap.xml");
+    expect(await (await page.request.get("/sitemap.xml")).text()).toContain(
+      "<loc>" + home + "</loc>",
+    );
+  } finally {
+    await page.close();
+  }
+});
+
+test("preview and export the seven third-party packs", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const stats = page.locator("small");
+  await expect(stats).toContainText("geometry.frost_moose", { timeout: 90000 });
+  const gallery = page.getByRole("navigation", { name: "Example models" });
+  for (const id of [
+    "frost_moose",
+    "biceson",
+    "nardolphle",
+    "sheepomelon",
+    "eliza",
+    "dream_turkey",
+    "bow",
+  ]) {
+    if (id === "bow") await page.getByRole("button", { name: "Community" }).click();
+    await gallery.locator('a[href="?example=' + id + '"]').click();
+    await expect(stats).toContainText(id);
+    await expect(
+      page.getByLabel("Animation", { exact: true }).locator("option:checked"),
+    ).toHaveText("Entity playback");
+    const state = page.getByLabel("Controller state");
+    if (["frost_moose", "biceson", "sheepomelon"].includes(id))
+      await expect(state).toContainText("move / default");
+    if (id === "nardolphle") await expect(state).toContainText("general / default");
+    if (id === "eliza") await expect(state).toContainText("move / walking");
+    await expect(state).not.toContainText("Missing:");
+    await expect(page.getByLabel("Texture", { exact: true })).not.toHaveValue("-1");
+    const canvas = page.locator("canvas");
+    const before = await canvas.screenshot();
+    await page.getByRole("slider", { name: "Time" }).evaluate((slider: HTMLInputElement) => {
+      slider.value = "1.25";
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await expect(page.locator(".time output")).toContainText("1.25 /");
+    expect((await canvas.screenshot()).equals(before), id).toBe(false);
+    const download = page.waitForEvent("download", { timeout: 10000 });
+    await page.getByRole("button", { name: "Export Java" }).click();
+    const item = JSON.parse(await readFile(await (await download).path(), "utf8"));
+    expect(item.elements.length).toBeGreaterThan(0);
+    const archive = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download .mcpack" }).click();
+    const files = unzipSync(await readFile(await (await archive).path()));
+    expect(Object.keys(files).some((path) => /^(entity|attachables)\//.test(path))).toBe(true);
+    if (id === "eliza")
+      expect(Object.keys(files).some((path) => path.startsWith("animation_controllers/"))).toBe(
+        true,
+      );
+    expect(files["LICENSE.txt"].length).toBeGreaterThan(0);
+    expect(Object.keys(files)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^animations\//),
+        expect.stringMatching(/^textures\//),
+        expect.stringMatching(/^models\//),
+      ]),
+    );
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  }
+  await page.getByLabel("Geometry", { exact: true }).selectOption("3");
+  await expect(stats).toContainText("geometry.woc_bow_pulling_2");
+  await expect(page.getByLabel("Texture", { exact: true })).toHaveValue("3");
+});
+
+test("Eliza changes pose while paused and can switch back to a single clip", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=eliza");
+  const state = page.getByLabel("Controller state");
+  await expect(state).toContainText("move / walking", { timeout: 90000 });
+  const canvas = page.locator("canvas");
+  const walking = await canvas.screenshot();
+  await page.getByRole("button", { name: "Actor inputs" }).click();
+  const sneaking = page.getByRole("checkbox", { name: "Sneaking" });
+  await sneaking.check();
+  await expect(state).toContainText("move / sneaking");
+  expect(await canvas.screenshot()).not.toEqual(walking);
+  await sneaking.uncheck();
+  await expect(state).toContainText("move / walking");
+  await page
+    .getByLabel("Animation", { exact: true })
+    .selectOption({ label: "animation.eliza.walk" });
+  await expect(state).toHaveCount(0);
+  await expect(page.locator(".time output")).toContainText("/ 4.00 s");
+});
+
+test("an uploaded controller overrides vanilla and receives the simulated game queries", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const json = (doc: unknown) => strToU8(JSON.stringify(doc));
+  const files = zipSync({
+    "test.geo.json": json({
+      format_version: "1.12.0",
+      "minecraft:geometry": [
+        {
+          description: { identifier: "geometry.custom", texture_width: 16, texture_height: 16 },
+          bones: [
+            {
+              name: "body",
+              pivot: [0, 0, 0],
+              cubes: [{ origin: [0, 0, 0], size: [2, 2, 2], uv: [0, 0] }],
+            },
+          ],
+        },
+      ],
+    }),
+    "entity.json": json({
+      "minecraft:client_entity": {
+        description: {
+          identifier: "demo:custom",
+          geometry: { default: "geometry.custom" },
+          animations: { move: "controller.animation.sheep.move", walk: "animation.walk" },
+          scripts: { animate: ["move"] },
+        },
+      },
+    }),
+    "animation.json": json({
+      animations: {
+        "animation.walk": { loop: true, bones: { body: { position: [0, "q.ground_speed", 0] } } },
+      },
+    }),
+    "controller.json": json({
+      animation_controllers: {
+        "controller.animation.sheep.move": {
+          states: {
+            default: { transitions: [{ swimming: "q.is_swimming" }] },
+            swimming: { animations: ["walk"], transitions: [{ attack: "q.is_attacking" }] },
+            attack: {},
+          },
+        },
+      },
+    }),
+  });
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({ name: "custom.zip", mimeType: "application/zip", buffer: Buffer.from(files) });
+  const state = page.getByLabel("Controller state");
+  await expect(state).toContainText("move / default", { timeout: 90000 });
+  await page.getByRole("button", { name: "Actor inputs" }).click();
+  await page.getByRole("checkbox", { name: "Swimming" }).check();
+  await expect(state).toContainText("move / swimming");
+  await page.getByRole("checkbox", { name: "Attacking" }).check();
+  await expect(state).toContainText("move / attack");
+});
+
+test("the bow follows its four authored draw stages, material and manual override", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=bow");
+  const layer = page.getByLabel("Rendered layers");
+  await expect(layer).toContainText("geometry.woc_bow_standby", { timeout: 90000 });
+  const canvas = page.locator("canvas");
+  const standby = await canvas.screenshot();
+  for (const [stage, time] of ["0.33", "0.67", "1"].entries()) {
+    await page.getByRole("slider", { name: "Time" }).evaluate((node: HTMLInputElement, t) => {
+      node.value = t;
+      node.dispatchEvent(new Event("input", { bubbles: true }));
+    }, time);
+    await expect(layer).toContainText("geometry.woc_bow_pulling_" + stage);
+    await expect(layer).toContainText("mythril_bronze_bow_pulling_" + stage);
+    await expect(page.getByLabel("Geometry", { exact: true })).toHaveValue(String(stage + 1));
+    await expect(page.getByLabel("Texture", { exact: true })).toHaveValue(String(stage + 1));
+  }
+  expect(await canvas.screenshot()).not.toEqual(standby);
+  await page.getByRole("button", { name: "Actor inputs" }).click();
+  await page.getByRole("checkbox", { name: "Enchanted" }).check();
+  await expect(layer).toContainText("entity_alphatest_glint");
+  await page.getByLabel("Geometry", { exact: true }).selectOption("0");
+  await expect(page.getByRole("checkbox", { name: "Follow render controllers" })).not.toBeChecked();
+  await expect(page.locator("small")).toContainText("geometry.woc_bow_standby");
+});
+
+test("animated locators show axes and accept equipment independently of the model", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=eliza");
+  await expect(page.locator("small")).toContainText("geometry.eliza", { timeout: 90000 });
+  await page.getByRole("button", { name: "Attachments and effects" }).click();
+  await expect(page.getByLabel("Attach to", { exact: true })).toHaveValue("lead");
+  const canvas = page.locator("canvas");
+  const bare = await canvas.screenshot();
+  await page.getByRole("checkbox", { name: "Show locators" }).check();
+  const axes = await canvas.screenshot();
+  expect(axes).not.toEqual(bare);
+  await page.getByLabel("Equipment", { exact: true }).selectOption("0");
+  await expect.poll(async () => (await canvas.screenshot()).equals(axes)).toBe(false);
+  const equipped = await canvas.screenshot();
+  await page.getByRole("slider", { name: "Item rotation" }).press("End");
+  expect(await canvas.screenshot()).not.toEqual(equipped);
+  await page.getByLabel("Equipment", { exact: true }).selectOption("-1");
+  await page.getByRole("checkbox", { name: "Show locators" }).uncheck();
+  await expect.poll(async () => (await canvas.screenshot()).equals(bare)).toBe(true);
+});
+
+test("uploaded layers, visibility and timeline effects update the preview without a reload", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const json = (doc: unknown) => strToU8(JSON.stringify(doc));
+  const pixels = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 16;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, 16, 16);
+    const base = canvas.toDataURL();
+    ctx.clearRect(0, 0, 16, 16);
+    ctx.fillStyle = "red";
+    ctx.fillRect(0, 0, 16, 8);
+    return [base, canvas.toDataURL()].map((url) => url.split(",")[1]);
+  });
+  const archive = zipSync({
+    "textures/base.png": Buffer.from(pixels[0], "base64"),
+    "textures/overlay.png": Buffer.from(pixels[1], "base64"),
+    "models/test.json": json({
+      format_version: "1.12.0",
+      "minecraft:geometry": [
+        {
+          description: { identifier: "geometry.test", texture_width: 16, texture_height: 16 },
+          bones: [
+            {
+              name: "body",
+              pivot: [0, 0, 0],
+              locators: { spark: [0, 3, -3] },
+              cubes: [{ origin: [-2, 0, -2], size: [4, 4, 4], uv: [0, 0] }],
+            },
+          ],
+        },
+      ],
+    }),
+    "entity/test.json": json({
+      "minecraft:client_entity": {
+        description: {
+          identifier: "test:actor",
+          geometry: { default: "geometry.test" },
+          materials: { default: "custom" },
+          textures: { default: "textures/base", overlay: "textures/overlay" },
+          render_controllers: ["controller.render.custom"],
+          animations: { demo: "animation.test" },
+          scripts: { animate: ["demo"] },
+        },
+      },
+    }),
+    "materials/test.material": json({ materials: { custom: { defines: ["EMISSIVE"] } } }),
+    "render_controllers/test.json": json({
+      render_controllers: {
+        "controller.render.custom": {
+          geometry: "geometry.default",
+          textures: ["texture.default", "texture.overlay"],
+          materials: [{ "*": "material.default" }],
+          part_visibility: [{ body: "!q.is_sneaking" }],
+          color: { r: "1-v.change", g: 1, b: 1, a: 1 },
+          uv_anim: { offset: [0, "q.life_time"], scale: [1, 1] },
+        },
+      },
+    }),
+    "animations/test.json": json({
+      animations: {
+        "animation.test": {
+          animation_length: 2,
+          timeline: { "0.25": "v.change = 1;" },
+          particle_effects: { "0.5": { effect: "flash", locator: "spark" } },
+          sound_effects: { "0.5": { effect: "click" } },
+        },
+      },
+    }),
+  });
+  await page.locator("input[type=file]").setInputFiles({
+    name: "effects.zip",
+    mimeType: "application/zip",
+    buffer: Buffer.from(archive),
+  });
+  await expect(page.getByLabel("Rendered layers")).toContainText(
+    "textures/base · textures/overlay · custom",
+    { timeout: 90000 },
+  );
+  const canvas = page.locator("canvas");
+  const before = await canvas.screenshot();
+  await page.getByRole("slider", { name: "Time" }).evaluate((node: HTMLInputElement) => {
+    node.value = "0.5";
+    node.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(page.getByLabel("Latest effect")).toContainText("particle · flash · spark");
+  await expect(page.getByLabel("Latest effect")).toContainText("sound · click");
+  const tinted = await canvas.screenshot();
+  expect(tinted).not.toEqual(before);
+  await page.getByRole("button", { name: "Actor inputs" }).click();
+  await page.getByRole("checkbox", { name: "Sneaking" }).check();
+  await expect.poll(async () => (await canvas.screenshot()).equals(tinted)).toBe(false);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a dependent pack inherits geometry from its base when opened first", async ({ page }) => {
+  await page.goto("/?example=pip");
+  const base = { uuid: "00000000-0000-0000-0000-000000000001", version: [1, 0, 0] };
+  const child = { ...base, uuid: "00000000-0000-0000-0000-000000000002" };
+  const pack = (name: string, manifest: unknown, geometry: unknown) => ({
+    name: name + ".mcpack",
+    mimeType: "application/zip",
+    buffer: Buffer.from(
+      zipSync({
+        "manifest.json": strToU8(JSON.stringify(manifest)),
+        ["models/" + name + ".json"]: strToU8(JSON.stringify(geometry)),
+      }),
+    ),
+  });
+  const bone = (name: string, y: number) => ({
+    name,
+    pivot: [0, y, 0],
+    cubes: [{ origin: [0, y, 0], size: [2, 2, 2], uv: [0, 0] }],
+  });
+  await page
+    .locator("input[type=file]")
+    .setInputFiles([
+      pack(
+        "extension",
+        { header: child, dependencies: [base] },
+        { "geometry.child:geometry.base": { bones: [bone("head", 2)] } },
+      ),
+      pack(
+        "base",
+        { header: base },
+        { "geometry.base": { texturewidth: 16, textureheight: 16, bones: [bone("body", 0)] } },
+      ),
+    ]);
+  await expect(page.locator("small")).toContainText("geometry.base · 1 bones · 1 cubes", {
+    timeout: 90000,
+  });
+  await page.getByLabel("Geometry", { exact: true }).selectOption({ label: "geometry.child" });
+  await expect(page.locator("small")).toContainText("geometry.child · 2 bones · 2 cubes");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("polygon-only packs respect depth, custom blending and actor tints", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const json = (doc: unknown) => strToU8(JSON.stringify(doc));
+  const files = zipSync({
+    "mesh.json": json({
+      format_version: "1.12.0",
+      "minecraft:geometry": [
+        {
+          description: { identifier: "geometry.flag", texture_width: 16, texture_height: 16 },
+          bones: [
+            {
+              name: "flag",
+              pivot: [0, 0, 0],
+              poly_mesh: {
+                positions: [
+                  [-4, 0, 0],
+                  [-4, 8, 0],
+                  [4, 8, 0],
+                  [4, 0, 0],
+                ],
+                normals: [[0, 0, -1]],
+                uvs: [
+                  [0, 16],
+                  [0, 0],
+                  [16, 0],
+                  [16, 16],
+                ],
+                polys: [
+                  [
+                    [0, 0, 0],
+                    [1, 0, 1],
+                    [2, 0, 2],
+                    [3, 0, 3],
+                  ],
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    }),
+    "actor.json": json({
+      "minecraft:client_entity": {
+        description: {
+          identifier: "demo:flag",
+          geometry: { default: "geometry.flag" },
+          textures: { default: "textures/flag" },
+          materials: { base: "flag", hidden: "never", clear: "clear" },
+          render_controllers: ["controller.render.flag"],
+        },
+      },
+    }),
+    "flag.material": json({
+      materials: {
+        flag: { defines: ["EMISSIVE"], states: ["DisableCulling"] },
+        "never:flag": { depthFunc: "Never" },
+        "clear:flag": { blendSrc: "Zero", blendDst: "One" },
+      },
+    }),
+    "render.json": json({
+      render_controllers: {
+        "controller.render.flag": {
+          geometry: "Geometry.default",
+          textures: ["Texture.default"],
+          arrays: {
+            materials: { "Array.look": ["Material.base", "Material.hidden", "Material.clear"] },
+          },
+          materials: [{ "*": "Array.look[q.is_sneaking + 2*q.is_sprinting]" }],
+          is_hurt_color: { r: 1, g: 0, b: 0, a: 1 },
+          on_fire_color: { r: 0, g: 1, b: 0, a: 1 },
+        },
+      },
+    }),
+  });
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({ name: "flag.zip", mimeType: "application/zip", buffer: Buffer.from(files) });
+  await expect(page.locator("small")).toContainText("0 cubes · 1 polygons", { timeout: 30000 });
+  const canvas = page.locator("canvas");
+  await page.getByRole("button", { name: "Actor inputs" }).click();
+  const check = (name: string) => page.getByRole("checkbox", { name, exact: true });
+  const plain = await canvas.screenshot();
+  await check("Hurt").check();
+  await expect.poll(async () => (await canvas.screenshot()).equals(plain)).toBe(false);
+  const hurt = await canvas.screenshot();
+  await check("On fire").check();
+  await expect.poll(async () => (await canvas.screenshot()).equals(hurt)).toBe(false);
+  const fire = await canvas.screenshot();
+  await check("Sneaking").check();
+  await expect(page.getByLabel("Rendered layers")).toContainText("never");
+  const hidden = await canvas.screenshot();
+  expect(hidden.equals(fire)).toBe(false);
+  await check("Sneaking").uncheck();
+  await check("Sprinting").check();
+  await expect(page.getByLabel("Rendered layers")).toContainText("clear");
+  await expect.poll(async () => (await canvas.screenshot()).equals(hidden)).toBe(true);
+});
+
+test("equipped geometry follows the slot binding and shared atlas composition exports both parts", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const json = (doc: unknown) => strToU8(JSON.stringify(doc));
+  const bone = (name: string, x: number) => ({
+    name,
+    pivot: [x, 0, 0],
+    cubes: [{ origin: [x, 0, 0], size: [2, 2, 2], uv: [0, 0] }],
+  });
+  const files = zipSync({
+    "models.json": json({
+      format_version: "1.12.0",
+      "minecraft:geometry": [
+        {
+          description: { identifier: "geometry.owner", texture_width: 16, texture_height: 16 },
+          bones: [bone("leftitem", -3), bone("rightitem", 3)],
+        },
+        {
+          description: { identifier: "geometry.tool", texture_width: 16, texture_height: 16 },
+          bones: [
+            {
+              ...bone("grip", 0),
+              binding: "q.item_slot_to_bone_name(c.item_slot)",
+              cubes: [{ origin: [0, 0, 0], size: [1, 6, 1], uv: [0, 0] }],
+            },
+          ],
+        },
+      ],
+    }),
+    "tool.json": json({
+      "minecraft:attachable": {
+        description: {
+          identifier: "demo:tool",
+          geometry: { default: "geometry.tool" },
+          item: { "demo:tool": "1" },
+        },
+      },
+    }),
+  });
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({ name: "tool.zip", mimeType: "application/zip", buffer: Buffer.from(files) });
+  await expect(page.locator("small")).toContainText("geometry.owner", { timeout: 30000 });
+  await page.getByRole("button", { name: "Attachments and effects" }).click();
+  await page.getByLabel("Equipment", { exact: true }).selectOption("2");
+  const anchor = page.getByLabel("Attach to", { exact: true });
+  await expect(anchor).toHaveValue("Bone · rightitem");
+  await expect(page.getByLabel("Bound item")).toHaveText("demo:tool");
+  const right = await page.locator("canvas").screenshot();
+  await page.getByLabel("Item slot").selectOption("slot.weapon.offhand");
+  await expect(anchor).toHaveValue("Bone · leftitem");
+  await expect
+    .poll(async () => (await page.locator("canvas").screenshot()).equals(right))
+    .toBe(false);
+  await page.getByRole("checkbox", { name: "Compose with shared atlas" }).check();
+  await expect(page.locator("small")).toContainText("3 bones · 3 cubes");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export Java" }).click();
+  expect(JSON.parse(await readFile(await (await download).path(), "utf8")).elements).toHaveLength(
+    3,
+  );
+});
+
+test("manual inspection pairs different aliases, honors explicit texture choices and stops one-shot clips", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const json = (doc: unknown) => strToU8(JSON.stringify(doc));
+  const png = Buffer.from(
+    await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]),
+    "base64",
+  );
+  const files = zipSync({
+    "models.json": json({
+      format_version: "1.12.0",
+      "minecraft:geometry": ["one", "two"].map((id, i) => ({
+        description: { identifier: "geometry." + id, texture_width: 16, texture_height: 16 },
+        bones: [
+          {
+            name: "body",
+            pivot: [i, 0, 0],
+            cubes: [{ origin: [0, 0, 0], size: [2, 2, 2], uv: [0, 0] }],
+          },
+        ],
+      })),
+    }),
+    "textures/two.png": png,
+    "textures/stripe.png": png,
+    "actor.json": json({
+      "minecraft:client_entity": {
+        description: {
+          identifier: "demo:layers",
+          geometry: { a: "geometry.one", b: "geometry.two" },
+          textures: { red: "textures/two", blue: "textures/stripe" },
+          render_controllers: ["controller.render.pair"],
+        },
+      },
+    }),
+    "render.json": json({
+      render_controllers: {
+        "controller.render.pair": {
+          arrays: {
+            geometries: { "Array.models": ["Geometry.a", "Geometry.b"] },
+            textures: { "Array.skins": ["Texture.red", "Texture.blue"] },
+          },
+          geometry: "Array.models[q.variant]",
+          textures: ["Array.skins[q.variant]"],
+        },
+      },
+    }),
+    "motion.json": json({
+      animations: {
+        "animation.jump": {
+          animation_length: 0.25,
+          start_delay: 0.25,
+          bones: { body: { position: [0, 1, 0] } },
+        },
+      },
+    }),
+  });
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({ name: "pair.zip", mimeType: "application/zip", buffer: Buffer.from(files) });
+  await expect(page.locator("small")).toContainText("geometry.one", { timeout: 30000 });
+  await page.getByLabel("Geometry", { exact: true }).selectOption("1");
+  await expect(page.locator("small")).toContainText("geometry.two");
+  const texture = page.getByLabel("Texture", { exact: true });
+  await expect(texture.locator("option:checked")).toHaveText("textures/stripe.png");
+  await texture.selectOption("0");
+  await page.getByLabel("Animation", { exact: true }).selectOption("0");
+  await expect(page.locator(".time output")).toContainText("0.00 / 0.50");
+  await expect(texture.locator("option:checked")).toHaveText("textures/two.png");
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(page.locator(".time output")).toContainText("0.50 / 0.50");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+});
