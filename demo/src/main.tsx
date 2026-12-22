@@ -9,10 +9,10 @@ import { mount, type Frame, type Scene } from "./scene";
 import { Gallery, selectedPack, exampleId } from "./gallery";
 import { read, release, type Pack } from "./files";
 import { actorFor, flags, inputs as actorInputs } from "./actors";
-import { type Preview, prepare, pairedTexture, textureURL } from "./preview";
+import { type Preview, prepare, pairedTexture } from "./preview";
+import { textureURL } from "./textures";
 import { gallery } from "./example";
 import { defaults, downloadModel, ExportControls } from "./exports";
-import particleLicense from "../../bedrock-json/src/main/resources/META-INF/licenses/brarchive-extractor.txt?url&no-inline";
 import "./style.css";
 
 type Display = ReturnType<typeof mount>;
@@ -125,6 +125,7 @@ function App() {
   const timeline = useRef<HTMLInputElement>(null);
   const clock = useRef<HTMLOutputElement>(null);
   const time = useRef(0);
+  const pending = useRef<{ files: FileList | File[]; selected?: string[] } | null>(null);
   const duration = session?.duration || (equipment > 0 && !composition ? 10 : 0);
 
   const visible = session?.display.active();
@@ -175,6 +176,7 @@ function App() {
     setPattern("*");
   }
   function open(next: Pack, push = true) {
+    pending.current = null;
     if (push) {
       const url = new URL(location.href);
       const id = exampleId(next);
@@ -193,9 +195,15 @@ function App() {
     return () => window.removeEventListener("popstate", back);
   }, []);
   async function load(files: FileList | File[], selected?: string[]) {
+    const request = { files, selected };
+    pending.current = request;
     try {
-      open(await read(Array.from(files), selected));
+      const result = await read(Array.from(files), selected);
+      if (pending.current !== request) return release(result);
+      open(result);
     } catch (e) {
+      if (pending.current !== request) return;
+      pending.current = null;
       setError(describeError(e));
     }
   }
@@ -520,14 +528,19 @@ function App() {
                       value={pack.variants!.selected[index] ?? ""}
                       onChange={(event) => {
                         const { files, selected } = pack.variants!;
-                        const next = selected.slice();
+                        const loading = pending.current;
+                        const next = (
+                          loading?.files === files ? (loading.selected ?? selected) : selected
+                        ).slice();
                         next[index] = event.target.value;
                         void load(files, next);
                       }}
                     >
                       <option value="">Root</option>
-                      {folders.map((name) => (
-                        <option key={name}>{name}</option>
+                      {folders.map(([folder, name]) => (
+                        <option key={folder} value={folder}>
+                          {name}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -965,7 +978,6 @@ function App() {
             its own.
           </p>
           <Callout title="Local preview">
-            The compiled particle reader uses <a href={particleLicense}>brarchive-extractor</a>.
             Files stay in this tab. The studio fetches referenced vanilla controllers and animations
             from Mojang. Pack files take priority. Select a geometry or texture to inspect it
             manually. Enable Follow render controllers to resume automatic selection. Choose an item
