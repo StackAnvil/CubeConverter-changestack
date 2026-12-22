@@ -13,3 +13,17 @@ gradle.beforeProject { project ->
         }
     }
 }
+
+gradle.beforeProject { project ->
+    if (project.path in [':molang', ':molang-modern']) {
+        project.pluginManager.withPlugin('maven-publish') {
+            def repo = project.providers.gradleProperty('stackanvilMavenRepo')
+            if (repo.present) {
+                project.publishing.repositories.maven {
+                    name = 'StackAnvil'
+                    url = project.uri(repo.get())
+                }
+            }
+        }
+    }
+}
