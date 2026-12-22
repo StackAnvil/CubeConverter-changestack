@@ -35,7 +35,6 @@ import java.util.Locale;
 import java.util.Map;
 
 import static net.pistonmaster.cubeconverter.codec.JsonCodecs.*;
-import static net.pistonmaster.cubeconverter.codec.JsonField.field;
 
 /** Views of authored components. Expressions stay in the source tree until bound to a MoLang host. */
 public record ParticleComponents(JsonObject components) {
@@ -58,42 +57,42 @@ public record ParticleComponents(JsonObject components) {
     public record ComponentType<T>(String name, JsonDecoder<T> decoder) {}
 
     private static final JsonCodec<Trigger> TRIGGER = JsonCodec.object(
-            field("event", STRING, Trigger::event),
-            field("min_speed", FLOAT.normalized(speed -> Math.max(2F, speed)), Trigger::minimumSpeed).defaulted(2F),
+            STRING.fieldOf("event", Trigger::event),
+            FLOAT.normalized(speed -> Math.max(2F, speed)).fieldOf("min_speed", Trigger::minimumSpeed).defaulted(2F),
             Trigger::new);
 
     public static final ComponentType<Collision> COLLISION = new ComponentType<>("minecraft:particle_motion_collision",
             JsonCodec.object(
-                    field("enabled", JSON, Collision::enabled).optional(),
-                    field("collision_drag", FLOAT, Collision::drag).defaulted(0F),
-                    field("coefficient_of_restitution", FLOAT, Collision::restitution).defaulted(0F),
-                    field("collision_radius", clamped(0, .5F), Collision::radius).defaulted(0F),
-                    field("expire_on_contact", BOOLEAN, Collision::expireOnContact).defaulted(false),
-                    field("events", TRIGGER.singleOrList(), Collision::events).defaulted(List.of()),
+                    JSON.optionalFieldOf("enabled", Collision::enabled),
+                    FLOAT.fieldOf("collision_drag", Collision::drag).defaulted(0F),
+                    FLOAT.fieldOf("coefficient_of_restitution", Collision::restitution).defaulted(0F),
+                    FLOAT.clamped(0F, .5F).fieldOf("collision_radius", Collision::radius).defaulted(0F),
+                    BOOLEAN.fieldOf("expire_on_contact", Collision::expireOnContact).defaulted(false),
+                    TRIGGER.singleOrList().fieldOf("events", Collision::events).defaulted(List.of()),
                     Collision::new));
 
     public static final ComponentType<Dynamic> DYNAMIC = new ComponentType<>("minecraft:particle_motion_dynamic",
             JsonCodec.object(
-                    field("linear_acceleration", JSON, Dynamic::acceleration).optional(),
-                    field("linear_drag_coefficient", JSON, Dynamic::drag).optional(),
-                    field("rotation_acceleration", JSON, Dynamic::rotationAcceleration).optional(),
-                    field("rotation_drag_coefficient", JSON, Dynamic::rotationDrag).optional(),
+                    JSON.optionalFieldOf("linear_acceleration", Dynamic::acceleration),
+                    JSON.optionalFieldOf("linear_drag_coefficient", Dynamic::drag),
+                    JSON.optionalFieldOf("rotation_acceleration", Dynamic::rotationAcceleration),
+                    JSON.optionalFieldOf("rotation_drag_coefficient", Dynamic::rotationDrag),
                     Dynamic::new));
 
     public static final ComponentType<Parametric> PARAMETRIC = new ComponentType<>("minecraft:particle_motion_parametric",
             JsonCodec.object(
-                    field("relative_position", JSON, Parametric::position).optional(),
-                    field("direction", JSON, Parametric::direction).optional(),
-                    field("rotation", JSON, Parametric::rotation).optional(),
+                    JSON.optionalFieldOf("relative_position", Parametric::position),
+                    JSON.optionalFieldOf("direction", Parametric::direction),
+                    JSON.optionalFieldOf("rotation", Parametric::rotation),
                     Parametric::new));
 
     public static final ComponentType<Plane> KILL_PLANE = new ComponentType<>("minecraft:particle_kill_plane",
             JsonCodec.tuple(FLOAT, Plane::a, FLOAT, Plane::b, FLOAT, Plane::c, FLOAT, Plane::d, Plane::new));
 
     private static final JsonCodec<Initialization> INITIALIZATION = JsonCodec.object(
-            field("creation_expression", JSON, Initialization::creation).optional(),
-            field("per_update_expression", JSON, Initialization::update).optional(),
-            field("per_render_expression", JSON, Initialization::render).optional(),
+            JSON.optionalFieldOf("creation_expression", Initialization::creation),
+            JSON.optionalFieldOf("per_update_expression", Initialization::update),
+            JSON.optionalFieldOf("per_render_expression", Initialization::render),
             Initialization::new);
 
     public static final ComponentType<Initialization> EMITTER_INITIALIZATION =
@@ -101,8 +100,8 @@ public record ParticleComponents(JsonObject components) {
     public static final ComponentType<Initialization> PARTICLE_INITIALIZATION =
             new ComponentType<>("minecraft:particle_initialization", INITIALIZATION);
     public static final ComponentType<Spin> SPIN = new ComponentType<>("minecraft:particle_initial_spin",
-            JsonCodec.object(field("rotation", JSON, Spin::rotation).optional(),
-                    field("rotation_rate", JSON, Spin::rotationRate).optional(), Spin::new));
+            JsonCodec.object(JSON.optionalFieldOf("rotation", Spin::rotation),
+                    JSON.optionalFieldOf("rotation_rate", Spin::rotationRate), Spin::new));
 
     private JsonInput input() { return new JsonInput(components, "$.particle_effect.components"); }
 

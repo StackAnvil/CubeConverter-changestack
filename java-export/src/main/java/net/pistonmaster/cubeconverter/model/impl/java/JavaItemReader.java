@@ -7,7 +7,6 @@ import com.google.gson.JsonPrimitive;
 import net.pistonmaster.cubeconverter.codec.GeometryCodecs;
 import net.pistonmaster.cubeconverter.codec.JsonCodec;
 import net.pistonmaster.cubeconverter.codec.JsonCodecs;
-import net.pistonmaster.cubeconverter.codec.JsonField;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
 import net.pistonmaster.cubeconverter.codec.JsonOutput;
 import net.pistonmaster.cubeconverter.model.element.Bone;
@@ -148,8 +147,8 @@ final class JavaItemReader {
     }
 
     static final JsonCodec<Bounds> BOUNDS = JsonCodec.object(
-            JsonField.field("from", GeometryCodecs.VEC3, Bounds::from).defaultFrom(Vec3::zero),
-            JsonField.field("to", GeometryCodecs.VEC3, Bounds::to).defaultFrom(Vec3::zero), Bounds::new);
+            GeometryCodecs.VEC3.fieldOf("from", Bounds::from).defaultFrom(Vec3::zero),
+            GeometryCodecs.VEC3.fieldOf("to", Bounds::to).defaultFrom(Vec3::zero), Bounds::new);
 
     record Pose(Vec3 pivot, Vec3 angles, String axis) {
         private static float angle(JsonInput in, String axis) {

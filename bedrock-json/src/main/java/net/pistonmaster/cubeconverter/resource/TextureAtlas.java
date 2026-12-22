@@ -34,7 +34,9 @@ public record TextureAtlas(String name, Map<String, Tile> tiles) {
         tiles = Collections.unmodifiableMap(new LinkedHashMap<>(tiles));
     }
 
-    public record Variation(String path, int weight) {}
+    public record Variation(String path, int weight) {
+        public BedrockCodecs.ResourcePath resourcePath() { return new BedrockCodecs.ResourcePath(path); }
+    }
 
     public record Tile(boolean indexed, List<List<Variation>> variants) {
         public Tile {

@@ -15,11 +15,18 @@ import java.util.function.UnaryOperator;
 
 public interface JsonCodec<T> extends Codec<JsonInput, JsonOutput, T>, JsonDecoder<T> {
     static <T> JsonCodec<T> of(Encoder<JsonOutput, T> writer, JsonDecoder<T> reader) {
+        JsonDecoder<T> checked = JsonDecoder.of(reader::decode);
         return new JsonCodec<>() {
-            public T decode(JsonInput input) { return reader.decode(input); }
+            public T decode(JsonInput input) { return checked.decode(input); }
             public void encode(JsonOutput output, T value) {
                 if (value == null) throw new CodecException(output.path(), "Cannot encode null");
-                writer.encode(output, value);
+                try {
+                    writer.encode(output, value);
+                } catch (CodecException failure) {
+                    throw failure;
+                } catch (IllegalArgumentException | ArithmeticException failure) {
+                    throw new CodecException(output.path(), failure);
+                }
             }
         };
     }
@@ -36,15 +43,60 @@ public interface JsonCodec<T> extends Codec<JsonInput, JsonOutput, T>, JsonDecod
                 JsonDecoder.of(in -> read.apply(decode(in))));
     }
 
+    @Override
+    default <U> JsonCodec<U> flatXmap(Function<T, DecodeResult<U>> read, Function<U, DecodeResult<T>> write) {
+        return of((out, value) -> encode(out, converted(write.apply(value), out.path())),
+                in -> {
+                    var result = read.apply(decode(in));
+                    for (var issue : result.diagnostics()) {
+                        if (issue.severity() == Diagnostic.Severity.WARNING)
+                            in.warn(issue.message());
+                    }
+                    return converted(result, in.path());
+                });
+    }
+
+    private static <U> U converted(DecodeResult<U> result, String path) {
+        if (!result.successful()) throw new CodecException(path, result.errors().get(0).message());
+        return result.value();
+    }
+
+    @Override
+    default <U> JsonCodec<U> comapFlatMap(Function<T, DecodeResult<U>> read, Function<U, T> write) {
+        return flatXmap(read, value -> DecodeResult.success(write.apply(value)));
+    }
+
+    @Override
+    default <U> JsonCodec<U> flatComapMap(Function<T, U> read, Function<U, DecodeResult<T>> write) {
+        return flatXmap(value -> DecodeResult.success(read.apply(value)), write);
+    }
+
+    default <O> JsonField<O, T> fieldOf(String name, Function<O, T> getter) {
+        return JsonField.field(name, this, getter);
+    }
+
+    default <O> JsonField<O, T> optionalFieldOf(String name, Function<O, T> getter) {
+        return fieldOf(name, getter).optional();
+    }
+
+    @Override
+    default JsonCodec<T> nullable() {
+        var reader = JsonDecoder.super.nullable();
+        return new JsonCodec<>() {
+            public T decode(JsonInput input) { return reader.decode(input); }
+            public void encode(JsonOutput output, T value) {
+                if (value == null) output.write(JsonNull.INSTANCE);
+                else JsonCodec.this.encode(output, value);
+            }
+        };
+    }
+
+    @Override
     default JsonCodec<T> validate(Predicate<T> valid, String requirement) {
         return of((out, value) -> {
-            if (!valid.test(value)) throw new CodecException(out.path(), requirement);
+            if (!valid.test(value)) throw new CodecException(out.path(), requirement + ", found " + value);
             encode(out, value);
-        }, in -> {
-            var value = decode(in);
-            if (!valid.test(value)) throw new CodecException(in.path(), requirement);
-            return value;
-        });
+        }, JsonDecoder.super.validate(valid, requirement));
     }
 
     default JsonCodec<T> normalized(UnaryOperator<T> normalize) {
@@ -59,25 +111,57 @@ public interface JsonCodec<T> extends Codec<JsonInput, JsonOutput, T>, JsonDecod
     }
 
     @Override
-    default JsonCodec<List<T>> list() { return sequence(JsonDecoder.super.list()); }
-    @Override
-    default JsonCodec<List<T>> singleOrList() { return sequence(JsonDecoder.super.singleOrList()); }
+    default JsonCodec<List<T>> list() { return list(0, Integer.MAX_VALUE); }
 
-    private JsonCodec<List<T>> sequence(JsonDecoder<List<T>> elements) {
+    @Override
+    default JsonCodec<List<T>> listOfSize(int size) { return list(size, size); }
+
+    @Override
+    default JsonCodec<List<T>> list(int min, int max) {
+        var bounds = new SizeRange(min, max);
+        return sequence(JsonDecoder.super.list(min, max), bounds);
+    }
+
+    @Override
+    default JsonCodec<List<T>> singleOrList() {
+        return sequence(JsonDecoder.super.singleOrList(), new SizeRange(0, Integer.MAX_VALUE));
+    }
+
+    private JsonCodec<List<T>> sequence(JsonDecoder<List<T>> elements, SizeRange bounds) {
         return of((out, values) -> {
+            bounds.check(values.size(), out.path());
             var array = new JsonArray();
             for (var value : values) encode(new JsonOutput(array::add, out.path() + "[" + array.size() + "]"), value);
             out.write(array);
         }, elements);
     }
 
-    default JsonCodec<Map<String, T>> map() {
+    default JsonCodec<Map<String, T>> map() { return map(0, Integer.MAX_VALUE); }
+
+    default JsonCodec<Map<String, T>> map(int min, int max) {
+        var bounds = new SizeRange(min, max);
         return of((out, values) -> {
+            bounds.check(values.size(), out.path());
             var object = new JsonObject();
             values.forEach((key, value) ->
                     encode(new JsonOutput(element -> object.add(key, element), out.path() + "." + key), value));
             out.write(object);
-        }, members());
+        }, members(min, max));
+    }
+
+    default <K> JsonCodec<Map<K, T>> mapKeys(JsonCodec<K> keys) {
+        return of((out, values) -> {
+            var object = new JsonObject();
+            values.forEach((key, value) -> {
+                var encoded = keys.encode(key);
+                if (!encoded.isJsonPrimitive() || !encoded.getAsJsonPrimitive().isString())
+                    throw new CodecException(out.path(), "Expected string map key");
+                String name = encoded.getAsString();
+                if (object.has(name)) throw new CodecException(out.path(), "Duplicate key " + name);
+                encode(new JsonOutput(element -> object.add(name, element), out.path() + "." + name), value);
+            });
+            out.write(object);
+        }, mapKeys(keys, Duplicate.REJECT));
     }
 
     /** Select by the JSON shape on input and the model subtype on output. */

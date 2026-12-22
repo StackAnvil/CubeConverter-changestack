@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import lombok.Builder;
 import lombok.Singular;
+import net.pistonmaster.cubeconverter.codec.JsonCodec;
 import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
@@ -13,7 +14,6 @@ import net.pistonmaster.cubeconverter.codec.JsonInput;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiFunction;
@@ -192,6 +192,12 @@ public abstract sealed class BedrockActorData permits BedrockEntityData, Bedrock
         }
 
         public record Scale(String scale, String scaleX, String scaleY, String scaleZ) {
+            private static final JsonCodec<String> EXPRESSION = JsonCodec.of(JsonCodecs.STRING::encode, JsonCodecs.TEXT);
+            public static final JsonCodec<Scale> CODEC = JsonCodec.object(
+                    EXPRESSION.fieldOf("scale", Scale::scale).defaulted("1"),
+                    EXPRESSION.fieldOf("scaleX", Scale::scaleX).aliases("scalex").defaulted("1"),
+                    EXPRESSION.fieldOf("scaleY", Scale::scaleY).aliases("scaley").defaulted("1"),
+                    EXPRESSION.fieldOf("scaleZ", Scale::scaleZ).aliases("scalez").defaulted("1"), Scale::new);
         }
 
         public record Animate(String name, String expression) {
@@ -202,18 +208,12 @@ public abstract sealed class BedrockActorData permits BedrockEntityData, Bedrock
             final JsonElement setup = object.get("initialize");
             final List<String> initialize = setup instanceof JsonArray lines ? arrayToList(lines) : expressions(setup);
             final List<String> preAnimation = expressions(object.get("pre_animation"));
-            final Scale scale = new Scale(getOrDefault(object.get("scale"), "1"), axis(object, "X"),
-                    axis(object, "Y"), axis(object, "Z"));
+            final Scale scale = Scale.CODEC.decode(object);
             final List<Animate> animates = JsonInput.root(object).get("animate", Animate.DECODER, List.of());
             return new Scripts(initialize, preAnimation, scale, animates, expressions(object.get("parent_setup")),
                     BedrockEntityOptions.entries(object.get("variables")), BedrockEntityOptions.value(object, "hide_held_items"),
                     BedrockEntityOptions.value(object, "should_update_bones_and_effects_offscreen"),
                     BedrockEntityOptions.value(object, "should_update_effects_offscreen"));
-        }
-
-        private static String axis(JsonObject object, String axis) {
-            String key = "scale" + axis;
-            return getOrDefault(object.get(object.has(key) ? key : key.toLowerCase(Locale.ROOT)), "1");
         }
 
         private static List<String> expressions(JsonElement element) {

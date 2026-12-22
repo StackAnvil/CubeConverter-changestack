@@ -4,10 +4,10 @@ import com.google.gson.JsonObject;
 import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
+import net.pistonmaster.cubeconverter.resource.BedrockCodecs;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -34,17 +34,13 @@ public record AnimationController(String initial, Map<String, State> states) imp
                         List<String> entry, List<String> exit, float blend, boolean shortestPath) implements ControllerPlayback.State {}
 
     private static final JsonDecoder<List<String>> SCRIPTS = JsonCodecs.STRING.singleOrList();
-    private static final JsonDecoder<Float> BLEND = JsonCodecs.FLOAT.validate(v -> v >= 0, "Invalid blend duration");
+    private static final JsonDecoder<Float> BLEND = JsonCodecs.FLOAT.nonNegative();
     private static final JsonDecoder<List<Reference>> WEIGHTS = ExpressionReader.CODEC.entries(Reference::new);
-    private static final JsonDecoder<List<Point>> CURVE = JsonCodecs.NUMBER.entries((key, output) -> {
-        float input = Float.parseFloat(key);
-        if (!Float.isFinite(input)) throw new IllegalArgumentException("Non-finite remap point");
-        return new Point(input, output);
-    });
+    private static final JsonDecoder<Map<Float, Float>> CURVE = JsonCodecs.NUMBER.sortedKeys(
+            BedrockCodecs.FLOAT_KEY.normalized(key -> key == 0 ? 0F : key), JsonDecoder.Duplicate.REJECT);
     private static final JsonDecoder<Variable> VARIABLE = in -> {
-        var points = in.get("remap_curve", CURVE, List.of()).stream().sorted(Comparator.comparingDouble(Point::input)).toList();
-        for (int i = 1; i < points.size(); i++)
-            if (points.get(i).input == points.get(i - 1).input) throw in.expected("distinct remap points");
+        var points = in.get("remap_curve", CURVE, Map.of()).entrySet().stream()
+                .map(entry -> new Point(entry.getKey(), entry.getValue())).toList();
         return new Variable(in.get("input", ExpressionReader.CODEC, new Expression.Constant(0)), points);
     };
 
@@ -55,17 +51,17 @@ public record AnimationController(String initial, Map<String, State> states) imp
     public static JsonDecoder<AnimationController> decoder(int maxStates, int maxReferences) {
         return in -> {
             var definitions = in.field("states").object();
-            if (definitions.size() == 0 || definitions.size() > maxStates) throw in.expected("valid controller state count");
             JsonDecoder<Transition> transition = item -> {
                 if (item.object().size() != 1) throw item.expected("one transition");
                 String target = item.object().keySet().iterator().next();
                 if (!definitions.has(target)) throw item.expected("known transition target");
                 return new Transition(target, item.get(target, ExpressionReader.CODEC));
             };
-            var states = in.members("states", state -> new State(references(state, maxReferences),
+            JsonDecoder<State> stateDecoder = state -> new State(references(state, maxReferences),
                     state.list("transitions", transition), state.members("variables", VARIABLE),
                     state.get("on_entry", SCRIPTS, List.of()), state.get("on_exit", SCRIPTS, List.of()),
-                    state.get("blend_transition", BLEND, 0F), state.flag("blend_via_shortest_path")));
+                    state.get("blend_transition", BLEND, 0F), state.flag("blend_via_shortest_path"));
+            var states = in.get("states", stateDecoder.members(1, maxStates));
             String initial = in.get("initial_state", JsonCodecs.TEXT, "default");
             return new AnimationController(states.containsKey(initial) ? initial : Collections.min(states.keySet()), states);
         };

@@ -56,10 +56,11 @@ public final class BoneGeometry {
             boolean shorthand = in.value().isJsonPrimitive() && in.value().getAsJsonPrimitive().isString();
             var data = shorthand ? JsonInput.root(new JsonObject()) : in;
             var scale = data.raw("scale");
-            float uniform = scale != null && scale.isJsonPrimitive() ? scale.getAsFloat() : 1;
+
             return new TextureMesh(shorthand ? JsonCodecs.STRING.decode(in) : data.get("texture", JsonCodecs.TEXT),
                     vector(data, "position"), vector(data, "rotation"),
-                    scale instanceof JsonArray ? vector(data, "scale") : new Vec3(uniform, uniform, uniform),
+                    scale != null && (scale.isJsonArray() || scale.isJsonPrimitive())
+                            ? data.get("scale", GeometryCodecs.UNIFORM_VEC3) : new Vec3(1, 1, 1),
                     vector(data, "local_pivot"), data.has("use_pixel_depth") ? data.flag("use_pixel_depth") : defaultPixelDepth);
         };
         return new ArrayList<>(mesh.list().decode(meshes, "$.texture_meshes"));

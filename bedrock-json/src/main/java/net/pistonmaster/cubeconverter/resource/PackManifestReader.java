@@ -1,6 +1,5 @@
 package net.pistonmaster.cubeconverter.resource;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.pistonmaster.cubeconverter.codec.JsonCodec;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
@@ -11,11 +10,9 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static net.pistonmaster.cubeconverter.codec.JsonCodecs.*;
-import static net.pistonmaster.cubeconverter.codec.JsonField.field;
 
 public final class PackManifestReader {
     private PackManifestReader() {}
@@ -27,35 +24,22 @@ public final class PackManifestReader {
                            Map<String, List<String>> generatedWith) {}
 
     public static final JsonCodec<Subpack> SUBPACK = JsonCodec.object(
-            field("folder_name", STRING, Subpack::folder).optional(),
-            field("name", STRING, Subpack::name).optional(),
-            field("memory_tier", INT, Subpack::memoryTier).optional(),
+            STRING.optionalFieldOf("folder_name", Subpack::folder),
+            STRING.optionalFieldOf("name", Subpack::name),
+            INT.optionalFieldOf("memory_tier", Subpack::memoryTier),
             Subpack::new);
 
     public static final JsonCodec<Metadata> METADATA = JsonCodec.object(
-            field("authors", STRING.list(), Metadata::authors).defaulted(List.of()),
-            field("license", STRING, Metadata::license).optional(),
-            field("url", STRING, Metadata::url).optional(),
-            field("product_type", STRING, Metadata::productType).optional(),
-            field("generated_with", STRING.list().map(), Metadata::generatedWith).defaulted(Map.of()),
+            STRING.list().fieldOf("authors", Metadata::authors).defaulted(List.of()),
+            STRING.optionalFieldOf("license", Metadata::license),
+            STRING.optionalFieldOf("url", Metadata::url),
+            STRING.optionalFieldOf("product_type", Metadata::productType),
+            STRING.list().map().fieldOf("generated_with", Metadata::generatedWith).defaulted(Map.of()),
             Metadata::new);
 
     private static final JsonDecoder<Boolean> FLAG = JsonDecoder.of(in -> in.required().getAsBoolean());
-    private static final JsonCodec<Integer> PART = INT.validate(value -> value >= 0, "Negative version");
-    public static final JsonDecoder<String> VERSION = JsonDecoder.of(input -> {
-        if (input.value() instanceof JsonObject version) {
-            String result = input.get("major", PART) + "." + input.get("minor", PART) + "." + input.get("patch", PART);
-            if (version.has("preRelease")) result += "-" + input.text("preRelease");
-            if (version.has("buildMeta")) result += "+" + input.text("buildMeta");
-            return result;
-        }
-        if (input.value() instanceof JsonArray) {
-            if (input.array().size() != 3) throw input.expected("three version numbers");
-            return versionParts(input);
-        }
-        return STRING.decode(input);
-    });
-    private static final JsonCodec<UUID> UUID_VALUE = STRING.xmap(UUID::fromString, UUID::toString);
+    private static final JsonCodec<Integer> PART = INT.nonNegative();
+    public static final JsonDecoder<String> VERSION = BedrockCodecs.VERSION;
     private static final JsonDecoder<Id> ID = input -> new Id(input.get("uuid", UUID_VALUE), input.get("version", VERSION));
     private static final JsonDecoder<Module> MODULE = input -> new Module(input.get("type", STRING, null),
             ID.decode(input), input.get("description", STRING, null), input.get("language", STRING, null),

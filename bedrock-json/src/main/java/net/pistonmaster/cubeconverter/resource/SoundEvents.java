@@ -58,7 +58,7 @@ public record SoundEvents(Map<String, Sound> individual, Map<String, Sound> name
         return new Groups(events(defaults, interactive), entities.members("entities", in -> {
             var entity = in.object().deepCopy();
             inherit(entity, defaults.object());
-            return events(new JsonInput(entity, in.path()), interactive);
+            return events(in.withValue(entity), interactive);
         }), root.members("block_sounds", in -> events(in, false)));
     }
 

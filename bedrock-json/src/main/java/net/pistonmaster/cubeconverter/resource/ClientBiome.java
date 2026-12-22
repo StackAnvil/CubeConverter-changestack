@@ -38,6 +38,8 @@ public record ClientBiome(String identifier, JsonObject components) {
     private JsonInput component(String name) { return JsonInput.root(components).objectOrEmpty(name); }
 
     public String fogIdentifier() { return component("minecraft:fog_appearance").text("fog_identifier"); }
+    public BedrockCodecs.Color skyRgb() { return component("minecraft:sky_color").get("sky_color", BedrockCodecs.COLOR, null); }
+    public BedrockCodecs.Color waterRgb() { return component("minecraft:water_appearance").get("surface_color", BedrockCodecs.COLOR, null); }
     public String skyColor() { return component("minecraft:sky_color").text("sky_color"); }
     public String waterColor() { return component("minecraft:water_appearance").text("surface_color"); }
     public Float waterOpacity() { return component("minecraft:water_appearance").get("surface_opacity", NUMBER, null); }

@@ -3,13 +3,31 @@ package net.pistonmaster.cubeconverter.codec;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /** A missing member has a null value. An explicit JSON null remains JsonNull. */
-public record JsonInput(JsonElement value, String path) {
+public record JsonInput(JsonElement value, String path, DecodeContext context) {
+    public JsonInput(JsonElement value, String path) { this(value, path, DecodeContext.DEFAULT); }
+
+    public JsonInput withValue(JsonElement replacement) { return new JsonInput(replacement, path, context); }
+
+    public <K> K key(String name, JsonDecoder<K> decoder) {
+        return decoder.decode(field(name).withValue(new JsonPrimitive(name)));
+    }
+
+    public void warnUnknown(Set<String> known) {
+        for (String name : object().keySet()) if (!known.contains(name)) field(name).warn("Unknown field");
+    }
+
+    public void warn(String message) {
+        context.diagnostics().accept(new Diagnostic(Diagnostic.Severity.WARNING, path, message));
+    }
+
     public static JsonInput root(JsonElement value) { return new JsonInput(value, "$"); }
 
     public JsonElement required() {
@@ -26,11 +44,11 @@ public record JsonInput(JsonElement value, String path) {
     public <T> Map<String, T> members(String name, JsonDecoder<T> item) { return get(name, item.members(), Map.of()); }
 
     public JsonInput field(String name) {
-        return new JsonInput(raw(name), path + "." + name);
+        return new JsonInput(raw(name), path + "." + name, context);
     }
 
     public JsonInput index(int index) {
-        return new JsonInput(array().get(index), path + "[" + index + "]");
+        return new JsonInput(array().get(index), path + "[" + index + "]", context);
     }
 
     public JsonObject object() {
@@ -57,7 +75,7 @@ public record JsonInput(JsonElement value, String path) {
 
     public JsonInput objectOrEmpty(String name) {
         var child = field(name);
-        return child.value == null ? new JsonInput(new JsonObject(), child.path) : child;
+        return child.value == null ? child.withValue(new JsonObject()) : child;
     }
 
     public CodecException expected(String type) {

@@ -2,6 +2,7 @@ package net.pistonmaster.cubeconverter.resource;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import net.pistonmaster.cubeconverter.codec.DecodeContext;
 import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
@@ -147,8 +148,12 @@ public final class ResourceLibrary {
     }
 
     public <T> Optional<T> get(ResourceType<T> type, String identifier) {
+        return get(type, identifier, DecodeContext.DEFAULT);
+    }
+
+    public <T> Optional<T> get(ResourceType<T> type, String identifier, DecodeContext context) {
         return find(type.section, identifier).map(entry ->
-                type.reader.read(new JsonInput(entry.value, entry.path), this, identifier));
+                type.reader.read(new JsonInput(entry.value, entry.path, context), this, identifier));
     }
 
     public Optional<ClientItem> item(String identifier) {

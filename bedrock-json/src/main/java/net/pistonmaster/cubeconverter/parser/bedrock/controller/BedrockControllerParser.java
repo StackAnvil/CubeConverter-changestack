@@ -15,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static net.pistonmaster.cubeconverter.codec.JsonField.field;
 
 public class BedrockControllerParser {
     private static final JsonCodec<String> CHANNEL = JsonCodec.of(
@@ -23,10 +22,10 @@ public class BedrockControllerParser {
             in -> in.value() instanceof JsonPrimitive channel ? channel.getAsString() : null);
 
     public static final JsonCodec<BedrockRenderController.Color> COLOR = JsonCodec.object(
-            field("r", CHANNEL, BedrockRenderController.Color::red).optional(),
-            field("g", CHANNEL, BedrockRenderController.Color::green).optional(),
-            field("b", CHANNEL, BedrockRenderController.Color::blue).optional(),
-            field("a", CHANNEL, BedrockRenderController.Color::alpha).optional(),
+            CHANNEL.optionalFieldOf("r", BedrockRenderController.Color::red),
+            CHANNEL.optionalFieldOf("g", BedrockRenderController.Color::green),
+            CHANNEL.optionalFieldOf("b", BedrockRenderController.Color::blue),
+            CHANNEL.optionalFieldOf("a", BedrockRenderController.Color::alpha),
             BedrockRenderController.Color::new);
 
     public static final JsonDecoder<List<BedrockRenderController>> DECODER = JsonDecoder.of(input -> {

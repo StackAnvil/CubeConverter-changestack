@@ -23,9 +23,11 @@ package net.pistonmaster.cubeconverter.particle;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
+import net.pistonmaster.cubeconverter.resource.BedrockCodecs;
 
 import java.util.Comparator;
 import java.util.List;
@@ -82,8 +84,7 @@ public final class ParticleEvents {
             JsonDecoder<Event> child = in -> read(in, depth - 1);
             var sequence = value.list("sequence", child);
             var randomize = value.list("randomize", in -> {
-                float weight = in.get("weight", JsonCodecs.NUMBER, 1F);
-                if (weight < 0) throw in.expected("non-negative event weight");
+                float weight = in.get("weight", BedrockCodecs.WEIGHT, 1F);
                 return new Weighted(weight, child.decode(in));
             });
             float total = 0;
@@ -96,13 +97,10 @@ public final class ParticleEvents {
     public record Timed(String key, float seconds, List<String> names) {}
     public record Lifetime(List<String> creation, List<String> expiration, List<Timed> timeline) {}
 
-    private static final JsonDecoder<String> NAME = JsonCodecs.STRING.validate(name -> !name.isEmpty(), "Empty event name");
+    private static final JsonDecoder<String> NAME = JsonCodecs.STRING.nonEmpty();
     private static final JsonDecoder<List<String>> NAMES = NAME.singleOrList();
-    private static final JsonDecoder<List<Timed>> TIMELINE = NAMES.entries((key, names) -> {
-        float seconds = Float.parseFloat(key);
-        if (!Float.isFinite(seconds) || seconds < 0) throw new IllegalArgumentException("Invalid event time");
-        return new Timed(key, seconds, names);
-    });
+    private static final JsonDecoder<List<Timed>> TIMELINE = JsonCodecs.INPUT.entries((key, in) ->
+            new Timed(key, BedrockCodecs.TIME.decode(in.withValue(new JsonPrimitive(key))), NAMES.decode(in)));
 
     public static final JsonDecoder<Lifetime> LIFETIME = in -> new Lifetime(
             in.get("creation_event", NAMES, List.of()), in.get("expiration_event", NAMES, List.of()),

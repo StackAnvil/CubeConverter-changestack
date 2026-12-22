@@ -41,6 +41,8 @@ public record BlockEntry(String sound, Map<String, String> textures, Map<String,
             in.get("isotropic", ISOTROPIC, Map.of()),
             in.get("ambient_occlusion_exponent", NUMBER, null), in.object()));
 
+    public static final JsonDecoder<Map<String, BlockEntry>> RECOVERING_DOCUMENT =
+            DECODER.recoveringMembers(key -> !key.equals("format_version"));
     public static final JsonDecoder<Map<String, BlockEntry>> DOCUMENT = DECODER.members(key -> !key.equals("format_version"));
 
     public static Map<String, BlockEntry> read(JsonObject document) { return DOCUMENT.decode(document); }
