@@ -12,7 +12,7 @@ allprojects {
     }
 
     dependencies {
-        if (!(project.path in [':molang', ':molang-modern'])) {
+        if (project.path in [':', ':model-json', ':bedrock-json', ':java-export', ':vv-json']) {
             api 'org.joml:joml:1.10.9'
             compileOnly 'org.projectlombok:lombok:1.18.36'
             annotationProcessor 'org.projectlombok:lombok:1.18.36'
@@ -68,6 +68,28 @@ group = 'org.oryxel.cube'
 version = '1.4.1'
 description = 'cubeconverter'
 
-// Keep the existing distributions self-contained, including their source jars.
-sourceSets.main.java.srcDir 'core/src/main/java'
-sourceSets.test.java.srcDir 'core/src/test/java'
+// Both legacy artifacts include the same runtime bytecode. File dependencies keep
+// the internal projects out of the published POM and Gradle module metadata.
+def jsonModules = [':model-json', ':java-export', ':bedrock-json']
+project(':vv-json').ext.adapterSources = jsonModules.collect { project(it).sourceSets.main.allJava }
+def runtimeModules = [':core', ':geometry', ':molang-api', ':animation', ':render', ':resources']
+configure([rootProject, project(':vv-json')]) {
+    def bundled = runtimeModules + (project == rootProject ? jsonModules : [])
+    bundled.each { path ->
+        def shared = project(path).sourceSets.main
+        dependencies {
+            compileOnly files(shared.output)
+            testCompileOnly files(shared.output)
+        }
+        tasks.named('jar') {
+            duplicatesStrategy = DuplicatesStrategy.FAIL
+            from shared.output
+        }
+        tasks.named('sourcesJar') { from shared.allSource }
+    }
+
+    // Exercise the packaged distribution, including classes bundled from other modules.
+    tasks.named('test', Test) {
+        classpath = files(sourceSets.test.output, tasks.named('jar'), configurations.testRuntimeClasspath)
+    }
+}
