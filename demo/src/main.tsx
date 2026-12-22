@@ -5,12 +5,13 @@ import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
 import { Callout } from "fumadocs-ui/components/callout";
 import { Box, Boxes, Download, FileUp, Focus, Pause, Play, BookOpen } from "lucide-react";
 import { run, type Model } from "./runtime";
-import { mount, type Scene } from "./scene";
+import { mount, type Frame, type Scene } from "./scene";
 import { Gallery, selectedPack, exampleId } from "./gallery";
 import { read, release, type Pack } from "./files";
 import { actorFor, flags, inputs as actorInputs } from "./actors";
 import { type Preview, prepare, pairedTexture, sample, textureURL } from "./preview";
 import { gallery } from "./example";
+import { defaults, downloadModel, ExportControls } from "./exports";
 import "./style.css";
 
 type Display = ReturnType<typeof mount>;
@@ -55,6 +56,10 @@ function describeError(error: unknown) {
   }
 }
 
+function effectLabel(frame: Frame) {
+  return frame.effects.map((e) => [e.kind, e.id, e.locator].filter(Boolean).join(" · ")).join(", ");
+}
+
 function App() {
   const [pack, setPack] = useState<Pack>(selectedPack);
   const [model, setModel] = useState(0);
@@ -64,6 +69,12 @@ function App() {
   const automatic = !!actor && clip === pack.clips.length;
   const [values, setValues] = useState<Record<string, number>>({});
   const [follow, setFollow] = useState(true);
+  const [settings, setSettings] = useState(defaults);
+  const [inspected, inspect] = useState("");
+  const imported = pack.javaModels?.has(pack.models[model].label);
+  const [context, setContext] = useState("");
+  const [bounds, setBounds] = useState(false);
+  const [faces, setFaces] = useState<Record<string, number>>({});
   const [markers, setMarkers] = useState(false);
   const [sound, setSound] = useState(false);
   const [anchor, setAnchor] = useState("");
@@ -71,17 +82,23 @@ function App() {
   const [slot, setSlot] = useState("slot.weapon.mainhand");
   const [binding, setBinding] = useState("");
   const [bound, setBound] = useState("");
-  const [composition, setComposition] = useState<{ index: number; parent: string }>();
+  const [composition, setComposition] = useState<{ index: number; parent: string }[]>();
   const [equipment, equip] = useState(-1);
   const [layer, setLayer] = useState("");
   const [angle, setAngle] = useState(0);
   const [event, setEvent] = useState("");
   const [state, setState] = useState("");
+  const firstPerson = /^first_?person/i.test(context);
   const input = (t: number) =>
-    actorInputs(t, { ...values, ground_speed: speed }, automatic ? actor : undefined);
+    actorInputs(
+      t,
+      { ...values, ground_speed: speed, "c.is_first_person": Number(firstPerson) },
+      automatic ? actor : undefined,
+    );
   const [session, setSession] = useState<{
     java: Model;
     preview: Preview;
+    setup?: string;
     item?: { part: Preview; actor: ReturnType<typeof actorFor> };
     scenes: Scene[];
     display: Display;
@@ -111,6 +128,7 @@ function App() {
     : -1;
   const current = session?.scenes.find((s) => s.name === visible?.geometry) ?? session?.scenes[0];
 
+  const measured = current?.bones.find((b) => b.name === inspected)?.bounds;
   function changeModel(pack: Pack, index: number) {
     const id = pack.models[index].label.split(".").pop()!.toLowerCase();
     const paired = pairedTexture(pack, index);
@@ -118,6 +136,9 @@ function App() {
       paired >= 0
         ? paired
         : pack.textures.findIndex((t) => t.label.toLowerCase().split("/").pop() === id + ".png");
+    setContext("");
+    inspect("");
+    setFaces({});
     setManual(false);
     setComposition(undefined);
     setBound("");
@@ -187,7 +208,7 @@ function App() {
       time.current = 0;
       setState(pose.state);
       setLayer(display.summary());
-      setEvent(pose.effects.map((e) => e.kind + " · " + e.id).join(", "));
+      setEvent(effectLabel(pose));
       setSession({ preview, java, scenes, display, duration, sampled });
       setStatus("");
     }
@@ -202,6 +223,12 @@ function App() {
       display?.dispose();
     };
   }, [pack, model, texture, clip, follow, manual, composition]);
+  useEffect(() => session?.display.presentation(context, bounds), [session, context, bounds]);
+  useEffect(() => {
+    for (const [id, index] of Object.entries(faces))
+      session?.display.face(id, pack.textures[index]?.url);
+  }, [session, faces, pack]);
+  useEffect(() => session?.display.inspect(inspected), [session, inspected]);
   useEffect(() => session?.display.markers(markers), [session, markers]);
   useEffect(() => session?.display.angle(angle), [session, angle]);
   useEffect(() => session?.display.sound(sound), [session, sound]);
@@ -213,8 +240,24 @@ function App() {
     setBinding("");
     setBound("");
     owner.display.equip(anchor || owner.display.anchors()[0]);
-    if (equipment < 0 || composition) return;
+    async function setup(scripts: string) {
+      if (!active || (owner.setup ?? "[]") === scripts) return;
+      owner.setup = scripts;
+      await run(() => owner.java.equip(scripts));
+      const pose = await sample(owner.java, owner.sampled.time, speed, owner.sampled.inputs);
+      if (!active) return;
+      owner.display.update(pose, owner.sampled.time);
+      setLayer(owner.display.summary());
+      setState(pose.state);
+      setEvent(effectLabel(pose));
+    }
     async function attach() {
+      if (
+        equipment < 0 ||
+        composition ||
+        (slot === "slot.armor.head" && owner.preview.options.hideArmor)
+      )
+        return setup("[]");
       const source = equipment === 0 ? gallery.sword : pack;
       const index = equipment === 0 ? 0 : equipment - 1;
       const itemActor = actorFor(source, index);
@@ -225,26 +268,33 @@ function App() {
         !!itemActor,
         true,
       );
-      const bone = await run(() => part.java.itemBone(slot));
+      const bone = await run(() => part.java.itemBone(slot, firstPerson));
       const anchors = owner.display.anchors();
       const resolved =
         bone && anchors.find((a) => a.toLowerCase() === ("Bone · " + bone).toLowerCase());
       const target = anchor || resolved || anchors[0];
-      if (!target) return;
+      if (!target) return setup("[]");
+      await setup(await run(() => part.java.setup()));
+      if (!active) return;
       const time = owner.sampled.time;
       const frame = await sample(
         part.java,
         time,
         speed,
-        actorInputs(time, { ...values, ground_speed: speed }, itemActor),
+        actorInputs(
+          time,
+          { ...values, ground_speed: speed, "c.is_first_person": Number(firstPerson) },
+          itemActor,
+        ),
       );
       if (!active) return;
-      if (slot === "slot.armor.head" && owner.preview.options.hideArmor) return;
+
       setBound(target);
       setBinding(frame.item ?? "");
       owner.item = { part, actor: itemActor };
       owner.display.equip(target, part, equipment === 0 ? 4 : 0);
       owner.display.item(frame);
+      if (frame.effects.length) setEvent(effectLabel(frame));
     }
     attach().catch((e) => {
       if (active) setError(describeError(e));
@@ -252,7 +302,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, [session, anchor, equipment, pack, slot, composition]);
+  }, [session, anchor, equipment, pack, slot, composition, firstPerson]);
   useEffect(() => session?.display.visibility(hidden), [session, hidden]);
   useEffect(() => session?.display.wireframe(wire), [session, wire]);
   useEffect(() => {
@@ -289,29 +339,30 @@ function App() {
           if (!active) return;
           session!.sampled = { time: previous, inputs };
           session!.display.update(pose, previous);
+          const events = [effectLabel(pose)];
           const item = session!.item;
           if (item) {
             const frame = await sample(
               item.part.java,
               previous,
               speed,
-              actorInputs(previous, { ...values, ground_speed: speed }, item.actor),
+              actorInputs(
+                previous,
+                { ...values, ground_speed: speed, "c.is_first_person": Number(firstPerson) },
+                item.actor,
+              ),
             );
             if (!active) return;
             if (item === session!.item) {
               session!.display.item(frame);
+              events.push(effectLabel(frame));
               setBinding(frame.item ?? "");
             }
           }
           if (pose.finished && playing) play(false);
           setState(pose.state);
           setLayer(session!.display.summary());
-          if (pose.effects.length)
-            setEvent(
-              pose.effects
-                .map((e) => [e.kind, e.id, e.locator].filter(Boolean).join(" · "))
-                .join(", "),
-            );
+          if (events.some(Boolean)) setEvent(events.filter(Boolean).join(", "));
         }
         const shown = session!.display.finished()
           ? duration
@@ -331,19 +382,16 @@ function App() {
       active = false;
       cancelAnimationFrame(frame);
     };
-  }, [session, playing, duration, speed, values, automatic]);
-  async function download() {
-    if (!session) return;
+  }, [session, playing, duration, speed, values, automatic, firstPerson]);
+  const instances = [
+    ...new Set(
+      current?.bones.flatMap((b) => b.boxes.flatMap((box) => Object.values(box.instances))) ?? [],
+    ),
+  ];
+  async function download(kind: "item" | "block" | "parts" = "item") {
+    if (!session || !current) return;
     try {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(
-        new Blob([await run(() => session.java.exportGeometry(current!.name))], {
-          type: "application/json",
-        }),
-      );
-      a.download = "item.json";
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      await downloadModel(session.java, current.name, kind, settings);
     } catch (e) {
       setError(describeError(e));
     }
@@ -378,9 +426,21 @@ function App() {
               }}
             />
           </label>
-          <button disabled={!session} onClick={download}>
+          <button
+            disabled={
+              !session ||
+              (!imported &&
+                settings.fitting === "custom" &&
+                Math.min(settings.horizontal, settings.below, settings.above) <= 0)
+            }
+            onClick={() => download()}
+          >
             <Download />
             Export Java
+          </button>
+          <button disabled={!session} onClick={() => download("block")}>
+            <Boxes />
+            Export block
           </button>
         </div>
         <Gallery pack={pack} open={open} />
@@ -512,7 +572,64 @@ function App() {
                 {event}
               </div>
             )}
+            {current && (actor || equipment >= 0 || Object.keys(current.display).length > 0) && (
+              <label>
+                Display context
+                <select
+                  aria-label="Display context"
+                  value={context}
+                  onChange={(e) => setContext(e.target.value)}
+                >
+                  <option value="">Model</option>
+                  {!Object.keys(current.display).some((k) => /^first_?person/i.test(k)) && (
+                    <option value="firstperson">First person</option>
+                  )}
+                  {Object.keys(current.display).map((key) => (
+                    <option key={key} value={key}>
+                      {key.replaceAll("_", " ")}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {current?.bounds.visible_bounds_width && current.bounds.visible_bounds_height ? (
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={bounds}
+                  onChange={(e) => setBounds(e.target.checked)}
+                />{" "}
+                Show visible bounds
+              </label>
+            ) : null}
             <Accordions defaultValue={["bones"]}>
+              {current && session && !imported && (
+                <Accordion value="export" title="Export options">
+                  <ExportControls
+                    key={current.name}
+                    name={current.name}
+                    java={session.java}
+                    settings={settings}
+                    onChange={setSettings}
+                    onDownload={() => download("parts")}
+                    onError={(e) => setError(describeError(e))}
+                  />
+                </Accordion>
+              )}
+              {instances.length > 0 && (
+                <Accordion value="faces" title="Face materials">
+                  {instances.map((id) => (
+                    <Picker
+                      key={id}
+                      label={id}
+                      items={pack.textures}
+                      empty="Automatic"
+                      index={faces[id] ?? -1}
+                      onChange={(i) => setFaces({ ...faces, [id]: i })}
+                    />
+                  ))}
+                </Accordion>
+              )}
               <Accordion title="Attachments and effects" value="attachments">
                 <label className="toggle">
                   <input
@@ -528,7 +645,7 @@ function App() {
                     aria-label="Attach to"
                     value={
                       composition
-                        ? "Bone · " + composition.parent
+                        ? "Bone · " + composition[0].parent
                         : anchor || bound || session?.display.anchors()[0] || ""
                     }
                     onChange={(e) => {
@@ -573,6 +690,8 @@ function App() {
                     {(composition ||
                       ((anchor || bound).startsWith("Bone · ") &&
                         equipment - 1 !== model &&
+                        !imported &&
+                        !pack.javaModels?.has(pack.models[equipment - 1].label) &&
                         !session?.display.active())) && (
                       <label className="toggle">
                         <input
@@ -581,7 +700,7 @@ function App() {
                           onChange={(e) =>
                             setComposition(
                               e.target.checked
-                                ? { index: equipment - 1, parent: (anchor || bound).slice(7) }
+                                ? [{ index: equipment - 1, parent: (anchor || bound).slice(7) }]
                                 : undefined,
                             )
                           }
@@ -589,6 +708,72 @@ function App() {
                         Compose with shared atlas
                       </label>
                     )}
+                  </>
+                )}
+                {composition && (
+                  <>
+                    {composition.slice(1).map(({ index, parent }, i) => (
+                      <div key={i}>
+                        <label>
+                          Part {i + 2}
+                          <select
+                            value={index}
+                            onChange={(e) =>
+                              setComposition(
+                                composition.map((p, j) =>
+                                  j === i + 1 ? { ...p, index: +e.target.value } : p,
+                                ),
+                              )
+                            }
+                          >
+                            {pack.models.map(
+                              (m, k) =>
+                                k !== model &&
+                                !pack.javaModels?.has(m.label) && (
+                                  <option key={k} value={k}>
+                                    {m.label}
+                                  </option>
+                                ),
+                            )}
+                          </select>
+                        </label>
+                        <label>
+                          Parent {i + 2}
+                          <select
+                            value={parent}
+                            onChange={(e) =>
+                              setComposition(
+                                composition.map((p, j) =>
+                                  j === i + 1 ? { ...p, parent: e.target.value } : p,
+                                ),
+                              )
+                            }
+                          >
+                            {[
+                              ...new Set([
+                                parent,
+                                ...(current?.bones
+                                  .filter((b) => !/^part[0-9]*\./.test(b.name))
+                                  .map((b) => b.name) ?? []),
+                              ]),
+                            ].map((name) => (
+                              <option key={name}>{name}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          onClick={() => setComposition(composition.filter((_, j) => j !== i + 1))}
+                        >
+                          Remove part {i + 2}
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      disabled={!session}
+                      onClick={() => setComposition([...composition, composition[0]])}
+                    >
+                      Add shared part
+                    </button>
                   </>
                 )}
                 {equipment >= 0 && !composition && (
@@ -670,6 +855,23 @@ function App() {
                 </Accordion>
               )}
               <Accordion title="Bones" value="bones">
+                <label>
+                  Bone bounds
+                  <select value={inspected} onChange={(e) => inspect(e.target.value)}>
+                    <option value="">Off</option>
+                    {current?.bones
+                      .filter((b) => b.bounds)
+                      .map((b) => (
+                        <option key={b.name}>{b.name}</option>
+                      ))}
+                  </select>
+                </label>
+                {measured && (
+                  <output aria-label="Authored cube bounds">
+                    {[measured.minX, measured.minY, measured.minZ].join(", ")} to{" "}
+                    {[measured.maxX, measured.maxY, measured.maxZ].join(", ")} px
+                  </output>
+                )}
                 <input
                   aria-label="Bone pattern"
                   value={pattern}
@@ -754,8 +956,16 @@ function App() {
           </Callout>
           <p>
             Export Java converts the first visible geometry’s bind pose to a Java item model for
-            1.21.11+. Supply your own texture at <code>textures/item/preview.png</code>. Playback
-            and hidden bones only affect the preview.
+            1.21.11+ by default. Change the rotation format and fitting limits in Export options.
+            Export separate items saves a ZIP with each element and its placement in{" "}
+            <code>transforms.json</code>. Open standalone Java models with elements to inspect them
+            and re-export their original bindings. Supply your own texture at{" "}
+            <code>textures/item/preview.png</code>. Playback and hidden bones only affect the
+            preview. Export block uses the original model scale and references textures under{" "}
+            <code>block/</code>. Face materials use their instance names. Use Face materials to
+            preview a different PNG for each instance. Choose a display context to inspect the
+            transforms in the pack. Bone bounds measures inflated cubes before rotation. Show
+            visible bounds outlines the area the pack declares for visibility checks.
           </p>
         </article>
       </main>

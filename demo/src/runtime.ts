@@ -2,7 +2,8 @@ export interface Model {
   variant(doc: string, index: number): Promise<void>;
   follow(enabled: boolean): Promise<void>;
   options(): Promise<string>;
-  itemBone(slot: string): Promise<string>;
+  meshAliases(): Promise<string>;
+  itemBone(slot: string, firstPerson: boolean): Promise<string>;
   bindings(): Promise<string>;
   compose(doc: string, index: number, parent: string): Promise<void>;
   materials(): Promise<string>;
@@ -13,14 +14,19 @@ export interface Model {
   select(geometry: string, pattern: string): Promise<string>;
   animate(body: string): Promise<number>;
   evaluate(source: string, time: number): Promise<number>;
-  exportGeometry(geometry: string): Promise<string>;
+  setup(): Promise<string>;
+  equip(scripts: string): Promise<void>;
+  exportBlock(geometry: string): Promise<string>;
+  exportItem(geometry: string, rotation: string, fitting: string): Promise<string>;
+  exportParts(geometry: string): Promise<string>;
+  blockSources(geometry: string): Promise<string>;
 }
 declare function cheerpOSAddStringFile(path: string, data: Uint8Array): void;
 declare function cheerpjInit(options: { version: number; javaProperties: string[] }): Promise<void>;
 declare function cheerpjRunLibrary(path: string): Promise<{
-  org: {
-    cube: {
-      converter: {
+  net: {
+    pistonmaster: {
+      cubeconverter: {
         demo: {
           Viewer: {
             new (doc: string, index: number): Promise<Model>;
@@ -55,7 +61,7 @@ async function boot() {
     }),
   );
   const lib = await cheerpjRunLibrary(paths.join(":"));
-  return await lib.org.cube.converter.demo.Viewer;
+  return await lib.net.pistonmaster.cubeconverter.demo.Viewer;
 }
 
 // CheerpJ can only enter Java once at a time. UI events share the VM with the animation loop.

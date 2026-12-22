@@ -6,6 +6,7 @@ import type { example } from "./example";
 
 export type Pack = typeof example & {
   library?: Library;
+  javaModels?: Set<string>;
   skeletons?: typeof example.models;
   paths?: Record<string, string>;
   sounds?: Record<string, string>;
@@ -24,8 +25,7 @@ export async function read(files: FileList) {
     return true;
   }
   const layers = new Map<number, unknown[]>();
-  const geometry = new Set<string>();
-  const inherited: string[] = [];
+  const geometry: unknown[] = [];
   function add(label: string, bytes: Uint8Array, group = -1) {
     if (/\.(ogg|wav|mp3)$/i.test(label)) {
       (pack.sounds ??= {})[label.replace(/\.\w+$/, "")] = URL.createObjectURL(
@@ -47,6 +47,21 @@ export async function read(files: FileList) {
     const json = parse(source, errors, { allowTrailingComma: true });
     if (errors.length) return;
     if (!json || typeof json !== "object") return;
+    if (
+      Array.isArray(json.elements) &&
+      json.elements.some(
+        (e: { from?: unknown; to?: unknown; faces?: unknown }) => e?.from && e.to && e.faces,
+      )
+    ) {
+      const name = "Java · " + label;
+      (pack.javaModels ??= new Set()).add(name);
+      pack.models.push({
+        label: name,
+        index: 0,
+        doc: JSON.stringify({ name, "studio:java": json }),
+      });
+      return;
+    }
     if (json["minecraft:client_entity"] || json["minecraft:attachable"]) {
       if (!layers.has(group)) layers.set(group, []);
       layers.get(group)!.push(json);
@@ -61,37 +76,8 @@ export async function read(files: FileList) {
     if (particle?.description?.identifier)
       (pack.particles ??= {})[particle.description.identifier] = particle.components;
     collect(pack, json);
-    const doc = JSON.stringify(json);
-    const models = json["minecraft:geometry"];
-    if (models || Object.keys(json).some((k) => k.startsWith("geometry."))) geometry.add(doc);
-    if (Array.isArray(models))
-      models.forEach((g, index) => {
-        if (typeof g?.description?.identifier !== "string" || !Array.isArray(g.bones)) return;
-        const drawable = g.bones.some(
-          (b: { cubes?: unknown[]; texture_meshes?: unknown[]; poly_mesh?: unknown }) =>
-            b?.cubes?.length || b?.texture_meshes?.length || b?.poly_mesh,
-        );
-        // Query geometry can be a skeleton with no drawable elements.
-        const list = drawable ? pack.models : (pack.skeletons ??= []);
-        list.push({ label: g.description.identifier, index, doc });
-      });
-    for (const key of Object.keys(json)) {
-      if (key.startsWith("geometry.") && key.includes(":geometry.")) {
-        inherited.push(key.split(":")[0]);
-        continue;
-      }
-      if (key.startsWith("geometry.") && Array.isArray(json[key]?.bones))
-        pack.models.push({
-          label: key,
-          index: Object.keys(json)
-            .filter((k) => k.startsWith("geometry."))
-            .indexOf(key),
-          doc,
-        });
-    }
-    for (const [name, body] of Object.entries(json.animations ?? {}))
-      if (body && typeof body === "object" && ("bones" in body || name.startsWith("animation.")))
-        pack.clips.push({ label: name, body: JSON.stringify(body) });
+    if (json["minecraft:geometry"] || Object.keys(json).some((k) => k.startsWith("geometry.")))
+      geometry.push(json);
   }
   const archives: Record<string, Uint8Array>[] = [];
   try {
@@ -115,20 +101,34 @@ export async function read(files: FileList) {
       );
       for (const [index, name] of visible) add(name, archives[index][name], index);
     }
-    if (layers.size || inherited.length) {
+    if (geometry.length) {
       const Viewer = await runtime;
       const input = JSON.stringify({
         actors: [...layers.values()],
-        geometry: inherited.length ? [...geometry].map((doc) => JSON.parse(doc)) : [],
-        inherited,
+        files: [...geometry, ...(pack.library?.files ?? [])],
       });
       const result = JSON.parse(await run(() => Viewer.resolve(input)));
       for (const doc of result.actors) collect(pack, doc);
-      for (const [label, doc] of Object.entries(result.geometry))
-        pack.models.push({ label, doc: JSON.stringify(doc), index: 0 });
+      for (const [label, body] of Object.entries(result.clips)) {
+        if (label.startsWith("animation.") || (body && typeof body === "object" && "bones" in body))
+          pack.clips.push({ label, body: JSON.stringify(body) });
+      }
+      for (const label of Object.keys(result.geometry)) {
+        const doc = result.geometry[label];
+        const g = doc["minecraft:geometry"]?.[0] ?? doc[label];
+        if (!Array.isArray(g?.bones)) continue;
+        const drawable = g.bones.some(
+          (b: { cubes?: unknown[]; texture_meshes?: unknown[]; poly_mesh?: unknown }) =>
+            b?.cubes?.length || b?.texture_meshes?.length || b?.poly_mesh,
+        );
+        const list = drawable ? pack.models : (pack.skeletons ??= []);
+        list.push({ label, index: 0, doc: JSON.stringify(doc) });
+      }
     }
     if (!pack.models.length)
-      throw Error("Select a Bedrock geometry JSON with cubes, along with any textures and clips.");
+      throw Error(
+        "Select Bedrock geometry JSON or a Java model with elements, along with any textures and clips.",
+      );
     return pack;
   } catch (error) {
     release(pack);
