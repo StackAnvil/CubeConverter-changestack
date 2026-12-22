@@ -3,13 +3,28 @@ package net.pistonmaster.cubeconverter.codec;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonPrimitive;
 
+import java.util.Locale;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 public final class JsonCodecs {
     private JsonCodecs() {}
 
+    public static final JsonDecoder<JsonInput> INPUT = in -> in;
     public static final JsonCodec<JsonElement> JSON = JsonCodec.of(JsonOutput::write, JsonInput::value);
+    /** Gson coercions for fields that also accept numeric strings or non-string primitives. */
+    public static final JsonDecoder<String> TEXT = JsonDecoder.of(in -> in.required().getAsString());
+    public static final JsonDecoder<Float> NUMBER = JsonDecoder.of(in -> {
+        float value = in.required().getAsFloat();
+        if (!Float.isFinite(value)) throw in.expected("finite number");
+        return value;
+    });
+
+    public static <E extends Enum<E>> JsonCodec<E> lowerCaseEnum(Class<E> type) {
+        return STRING.xmap(value -> Enum.valueOf(type, value.toUpperCase(Locale.ROOT)),
+                value -> value.name().toLowerCase(Locale.ROOT));
+    }
+
     public static final JsonCodec<String> STRING = primitive("string", JsonPrimitive::isString,
             JsonPrimitive::getAsString, JsonPrimitive::new);
     public static final JsonCodec<Boolean> BOOLEAN = primitive("boolean", JsonPrimitive::isBoolean,

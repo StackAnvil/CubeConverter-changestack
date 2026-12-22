@@ -14,7 +14,6 @@ import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
 
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
@@ -50,16 +49,16 @@ public final class BoneTrackReader {
             return new Channel(List.of(new Frame(0, constant, constant, false)));
         }
         if (keys.size() > limit) throw new CodecException(source.path(), "Too many keyframes");
-        var frames = new ArrayList<Frame>();
-        for (String key : keys.keySet()) {
-            var item = source.field(key);
+        var frames = JsonCodecs.INPUT.entries((key, item) -> {
             float time = Float.parseFloat(key);
             if (time > maxTime) throw new CodecException(item.path(), "Keyframe exceeds time limit");
-            frames.add(frame(item, time, fallback, rotation));
-        }
-        frames.sort(Comparator.comparingDouble(Frame::time));
-        return new Channel(frames);
+            return frame(item, time, fallback, rotation);
+        }).decode(source);
+        return new Channel(frames.stream().sorted(Comparator.comparingDouble(Frame::time)).toList());
     }
+
+    private static final JsonDecoder<String> MODE = JsonCodecs.STRING.validate(
+            mode -> mode.equals("linear") || mode.equals("catmullrom"), "Unknown interpolation");
 
     private static Frame frame(JsonInput item, float time, float fallback, boolean rotation) {
         if (!(item.value() instanceof JsonObject key)) {
@@ -69,9 +68,7 @@ public final class BoneTrackReader {
         if (!key.has("pre") && !key.has("post")) throw new CodecException(item.path(), "Empty keyframe");
         var pre = value(item.field(key.has("pre") ? "pre" : "post"), fallback, rotation);
         var post = key.has("pre") && key.has("post") ? value(item.field("post"), fallback, rotation) : pre;
-        String mode = item.get("lerp_mode", JsonCodecs.STRING, "linear");
-        if (!mode.equals("linear") && !mode.equals("catmullrom"))
-            throw new CodecException(item.field("lerp_mode").path(), "Unknown interpolation");
+        String mode = item.get("lerp_mode", MODE, "linear");
         return new Frame(time, pre, post, mode.equals("catmullrom"));
     }
 

@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import static net.pistonmaster.cubeconverter.codec.JsonCodecs.*;
 import static net.pistonmaster.cubeconverter.codec.JsonField.field;
@@ -103,27 +104,16 @@ public record ParticleComponents(JsonObject components) {
             JsonCodec.object(field("rotation", JSON, Spin::rotation).optional(),
                     field("rotation_rate", JSON, Spin::rotationRate).optional(), Spin::new));
 
-    public <T> T get(ComponentType<T> type) {
-        return new JsonInput(components, "$.particle_effect.components").get(type.name(), type.decoder(), null);
-    }
+    private JsonInput input() { return new JsonInput(components, "$.particle_effect.components"); }
 
-    /** Preserve declaration order when an effect supplies multiple rate components. */
-    public List<Rate> rates() {
-        var result = new ArrayList<Rate>();
-        for (var entry : components.entrySet()) {
-            switch (entry.getKey()) {
-                case "minecraft:emitter_rate_instant" ->
-                        result.add(new Rate(RateKind.INSTANT, entry.getValue().getAsJsonObject().get("num_particles"), null, null));
-                case "minecraft:emitter_rate_steady" -> {
-                    var value = entry.getValue().getAsJsonObject();
-                    result.add(new Rate(RateKind.STEADY, null, value.get("spawn_rate"), value.get("max_particles")));
-                }
-                case "minecraft:emitter_rate_manual" ->
-                        result.add(new Rate(RateKind.MANUAL, null, null, entry.getValue().getAsJsonObject().get("max_particles")));
-            }
-        }
-        return List.copyOf(result);
-    }
+    public <T> T get(ComponentType<T> type) { return input().get(type.name(), type.decoder(), null); }
+
+    private static final JsonDecoder<List<Rate>> RATES = JsonDecoder.variants(Map.of(
+            "minecraft:emitter_rate_instant", in -> new Rate(RateKind.INSTANT, in.raw("num_particles"), null, null),
+            "minecraft:emitter_rate_steady", in -> new Rate(RateKind.STEADY, null, in.raw("spawn_rate"), in.raw("max_particles")),
+            "minecraft:emitter_rate_manual", in -> new Rate(RateKind.MANUAL, null, null, in.raw("max_particles"))));
+
+    public List<Rate> rates() { return RATES.decode(input()); }
 
     public Initialization emitterInitialization() { return initialization(EMITTER_INITIALIZATION); }
     public Initialization particleInitialization() { return initialization(PARTICLE_INITIALIZATION); }
@@ -149,7 +139,7 @@ public record ParticleComponents(JsonObject components) {
     public List<String> expireOutsideBlocks() { return blocks("minecraft:particle_expire_if_not_in_blocks"); }
 
     private List<String> blocks(String key) {
-        return new JsonInput(components, "$.particle_effect.components").get(key, STRING.list(), List.of());
+        return input().list(key, STRING);
     }
 
     public enum ShapeKind { POINT, CUSTOM, BOX, SPHERE, DISC, ENTITY_AABB }
@@ -220,7 +210,7 @@ public record ParticleComponents(JsonObject components) {
         if (kind == ShapeKind.BOX && !value.has("half_dimensions"))
             throw new IllegalArgumentException("Missing box half dimensions");
         return new Shape(kind, value.get("offset"), value.get("half_dimensions"), value.get("radius"),
-                value.get("plane_normal"), mode, mode == Direction.CUSTOM ? direction : null, flag(value, "surface_only"));
+                value.get("plane_normal"), mode, mode == Direction.CUSTOM ? direction : null, JsonInput.root(value).flag("surface_only"));
     }
 
     public EmitterLifetime emitterLifetime() {
@@ -236,25 +226,20 @@ public record ParticleComponents(JsonObject components) {
     }
 
     public ParticleLifetime particleLifetime() {
-        var value = components.getAsJsonObject("minecraft:particle_lifetime_expression");
-        return value == null ? new ParticleLifetime(null, null)
-                : new ParticleLifetime(value.get("max_lifetime"), value.get("expiration_expression"));
+        var in = input().objectOrEmpty("minecraft:particle_lifetime_expression");
+        return new ParticleLifetime(in.raw("max_lifetime"), in.raw("expiration_expression"));
     }
 
     public LocalSpace localSpace() {
-        var value = components.getAsJsonObject("minecraft:emitter_local_space");
-        return new LocalSpace(flag(value, "position"), flag(value, "rotation"), flag(value, "velocity"));
+        var in = input().objectOrEmpty("minecraft:emitter_local_space");
+        return new LocalSpace(in.flag("position"), in.flag("rotation"), in.flag("velocity"));
     }
 
-    public static Billboard billboard(JsonObject value) {
-        var uv = value.getAsJsonObject("uv");
-        if (uv == null) uv = new JsonObject();
-        return new Billboard(value.get("size"), value.has("facing_camera_mode") ? value.get("facing_camera_mode").getAsString() : null,
-                value.get("direction"), uv.get("uv"), uv.get("uv_size"), uv.get("texture_width"),
-                uv.get("texture_height"), uv.get("flipbook"));
-    }
+    public static final JsonDecoder<Billboard> BILLBOARD = JsonDecoder.object(in -> {
+        var uv = in.objectOrEmpty("uv");
+        return new Billboard(in.raw("size"), in.text("facing_camera_mode"), in.raw("direction"),
+                uv.raw("uv"), uv.raw("uv_size"), uv.raw("texture_width"), uv.raw("texture_height"), uv.raw("flipbook"));
+    });
 
-    private static boolean flag(JsonObject value, String key) {
-        return value != null && value.has(key) && value.get(key).getAsBoolean();
-    }
+    public static Billboard billboard(JsonObject value) { return BILLBOARD.decode(value); }
 }

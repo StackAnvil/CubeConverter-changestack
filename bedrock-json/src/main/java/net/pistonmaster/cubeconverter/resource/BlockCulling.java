@@ -24,7 +24,6 @@ import net.pistonmaster.cubeconverter.converter.BlockExporter;
 import net.pistonmaster.cubeconverter.util.element.Direction;
 
 import java.util.List;
-import java.util.Locale;
 
 /** Rules in authored order. The selected face and the neighbor direction are independent. */
 public record BlockCulling(String identifier, List<Rule> rules) {
@@ -43,8 +42,7 @@ public record BlockCulling(String identifier, List<Rule> rules) {
         return rules.stream().filter(rule -> rule.matches(source.bone(), source.cube(), face)).toList();
     }
 
-    private static final JsonDecoder<Direction> DIRECTION = JsonDecoder.of(
-            input -> Direction.valueOf(JsonCodecs.STRING.decode(input).toUpperCase(Locale.ROOT)));
+    private static final JsonDecoder<Direction> DIRECTION = JsonCodecs.lowerCaseEnum(Direction.class);
 
     private static final JsonDecoder<Rule> RULE = input -> {
         var part = input.field("geometry_part");

@@ -1,23 +1,21 @@
 package net.pistonmaster.cubeconverter.resource;
 
 import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import net.pistonmaster.cubeconverter.codec.JsonCodec;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
 import net.pistonmaster.cubeconverter.resource.PackManifest.Id;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static net.pistonmaster.cubeconverter.codec.JsonCodecs.*;
 import static net.pistonmaster.cubeconverter.codec.JsonField.field;
-import static net.pistonmaster.cubeconverter.resource.Fields.*;
 
 public final class PackManifestReader {
     private PackManifestReader() {}
@@ -42,12 +40,13 @@ public final class PackManifestReader {
             field("generated_with", STRING.list().map(), Metadata::generatedWith).defaulted(Map.of()),
             Metadata::new);
 
+    private static final JsonDecoder<Boolean> FLAG = JsonDecoder.of(in -> in.required().getAsBoolean());
     private static final JsonCodec<Integer> PART = INT.validate(value -> value >= 0, "Negative version");
     public static final JsonDecoder<String> VERSION = JsonDecoder.of(input -> {
         if (input.value() instanceof JsonObject version) {
             String result = input.get("major", PART) + "." + input.get("minor", PART) + "." + input.get("patch", PART);
-            if (version.has("preRelease")) result += "-" + text(version, "preRelease");
-            if (version.has("buildMeta")) result += "+" + text(version, "buildMeta");
+            if (version.has("preRelease")) result += "-" + input.text("preRelease");
+            if (version.has("buildMeta")) result += "+" + input.text("buildMeta");
             return result;
         }
         if (input.value() instanceof JsonArray) {
@@ -65,77 +64,57 @@ public final class PackManifestReader {
 
     /** A view of the original document. Optional sections are read only when requested. */
     public record Document(JsonObject source) {
+        private JsonInput input() { return JsonInput.root(source); }
+        private JsonInput headerInput() { return input().field("header"); }
         public PackManifest graph() { return read(source); }
-        public int formatVersion() { return source.get("format_version").getAsInt(); }
-        public JsonObject header() { return source.getAsJsonObject("header"); }
-        public String name() { return text(header(), "name"); }
-        public String description() { return text(header(), "description"); }
-        public String packScope() { return text(header(), "pack_scope"); }
-        public Boolean allowRandomSeed() { return flag(header(), "allow_random_seed"); }
-        public Boolean lockTemplateOptions() { return flag(header(), "lock_template_options"); }
-        public String minimumEngineVersion() { return engineVersion(header().get("min_engine_version")); }
-        public String baseGameVersion() { return engineVersion(header().get("base_game_version")); }
-        public List<String> capabilities() { return new JsonInput(source, "$").get("capabilities", STRING.list(), List.of()); }
+        public int formatVersion() { return input().get("format_version", in -> in.required().getAsInt()); }
+        public JsonObject header() { return headerInput().object(); }
+        public String name() { return headerInput().text("name"); }
+        public String description() { return headerInput().text("description"); }
+        public String packScope() { return headerInput().text("pack_scope"); }
+        public Boolean allowRandomSeed() { return headerInput().get("allow_random_seed", FLAG, null); }
+        public Boolean lockTemplateOptions() { return headerInput().get("lock_template_options", FLAG, null); }
+        public String minimumEngineVersion() { return headerInput().get("min_engine_version", ENGINE_VERSION, null); }
+        public String baseGameVersion() { return headerInput().get("base_game_version", ENGINE_VERSION, null); }
+        public List<String> capabilities() { return input().list("capabilities", STRING); }
 
         public List<Module> modules() {
-            return new JsonInput(source, "$").get("modules", MODULE.list(), List.of());
+            return input().list("modules", MODULE);
         }
 
-        public List<ScriptDependency> scripts() {
-            var scripts = new ArrayList<ScriptDependency>();
-            if (source.has("dependencies")) for (var entry : source.getAsJsonArray("dependencies")) {
-                var value = entry.getAsJsonObject();
-                if (value.has("module_name")) scripts.add(new ScriptDependency(text(value, "module_name"), VERSION.decode(value.get("version"))));
-            }
-            return List.copyOf(scripts);
-        }
-
-        public List<Subpack> subpacks() {
-            return new JsonInput(source, "$").get("subpacks", SUBPACK.list(), List.of());
-        }
-
-        public Metadata metadata() {
-            return METADATA.decode(object(source, "metadata"), "$.metadata");
-        }
+        public List<ScriptDependency> scripts() { return dependencies(input(), true, SCRIPT); }
+        public List<Subpack> subpacks() { return input().list("subpacks", SUBPACK); }
+        public Metadata metadata() { return METADATA.decode(input().objectOrEmpty("metadata")); }
     }
 
-    private static Boolean flag(JsonObject source, String field) {
-        return source.has(field) ? source.get(field).getAsBoolean() : null;
+    private static final JsonDecoder<ScriptDependency> SCRIPT = in ->
+            new ScriptDependency(in.text("module_name"), in.get("version", VERSION));
+
+    /** Keep script and pack dependencies lazy and report the original array index on failure. */
+    private static <T> List<T> dependencies(JsonInput root, boolean scripts, JsonDecoder<T> decoder) {
+        return root.list("dependencies", INPUT).stream()
+                .filter(in -> in.has("module_name") == scripts).map(decoder::decode).toList();
     }
 
-    /** Script module dependencies belong to the script host, not the pack graph. */
-    public static PackManifest read(JsonObject manifest) {
-        var dependencies = new ArrayList<Id>();
-        if (manifest.has("dependencies")) for (var entry : manifest.getAsJsonArray("dependencies")) {
-            var dependency = entry.getAsJsonObject();
-            if (!dependency.has("module_name")) dependencies.add(ID.decode(dependency));
-        }
-        return new PackManifest(ID.decode(manifest.get("header"), "$.header"), dependencies);
-    }
+    public static final JsonDecoder<PackManifest> GRAPH = in ->
+            new PackManifest(in.get("header", ID), dependencies(in, false, ID));
+
+    public static PackManifest read(JsonObject manifest) { return GRAPH.decode(manifest); }
 
     /** Map folder_name to the display name in manifest order. Selection is up to the host. */
     public static Map<String, String> subpacks(JsonObject manifest) {
         var folders = new LinkedHashMap<String, String>();
-        if (manifest.has("subpacks")) for (var entry : manifest.getAsJsonArray("subpacks")) {
-            var subpack = entry.getAsJsonObject();
-            String folder = subpack.get("folder_name").getAsString();
-            String name = subpack.has("name") ? subpack.get("name").getAsString() : folder;
-            folders.put(folder, name);
+        for (var subpack : JsonInput.root(manifest).list("subpacks", INPUT)) {
+            String folder = subpack.get("folder_name", TEXT);
+            folders.put(folder, subpack.get("name", TEXT, folder));
         }
         return Collections.unmodifiableMap(folders);
     }
 
-    private static String engineVersion(JsonElement value) {
-        if (value == null) return null;
-        return value instanceof JsonArray ? versionParts(new JsonInput(value, "$.header")) : VERSION.decode(value);
-    }
+    private static final JsonDecoder<String> ENGINE_VERSION = VERSION.when(
+            value -> !value.isJsonArray(), PackManifestReader::versionParts);
 
     private static String versionParts(JsonInput input) {
-        var result = new StringBuilder();
-        for (int i = 0; i < input.array().size(); i++) {
-            if (i != 0) result.append('.');
-            result.append(PART.decode(input.index(i)));
-        }
-        return result.toString();
+        return PART.list().decode(input).stream().map(String::valueOf).collect(Collectors.joining("."));
     }
 }

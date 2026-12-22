@@ -59,19 +59,16 @@ public interface JsonCodec<T> extends Codec<JsonInput, JsonOutput, T>, JsonDecod
     }
 
     @Override
-    default JsonCodec<List<T>> list() { return sequence(false); }
-    default JsonCodec<List<T>> singleOrList() { return sequence(true); }
+    default JsonCodec<List<T>> list() { return sequence(JsonDecoder.super.list()); }
+    @Override
+    default JsonCodec<List<T>> singleOrList() { return sequence(JsonDecoder.super.singleOrList()); }
 
-    private JsonCodec<List<T>> sequence(boolean acceptSingle) {
-        var elements = JsonDecoder.super.list();
+    private JsonCodec<List<T>> sequence(JsonDecoder<List<T>> elements) {
         return of((out, values) -> {
             var array = new JsonArray();
             for (var value : values) encode(new JsonOutput(array::add, out.path() + "[" + array.size() + "]"), value);
             out.write(array);
-        }, in -> {
-            if (acceptSingle && !(in.value() instanceof JsonArray)) return List.of(decode(in));
-            return elements.decode(in);
-        });
+        }, elements);
     }
 
     default JsonCodec<Map<String, T>> map() {
@@ -106,12 +103,20 @@ public interface JsonCodec<T> extends Codec<JsonInput, JsonOutput, T>, JsonDecod
         }, reader);
     }
 
-    private static void tupleInput(JsonInput in, int size) {
-        if (in.array().size() != size) throw in.expected("array of length " + size);
+    @SafeVarargs
+    private static <T> JsonCodec<T> tupleOf(JsonDecoder<T> reader, Encoder<JsonOutput, T>... parts) {
+        return of((out, value) -> {
+            var array = new JsonArray();
+            for (var part : parts) part.encode(new JsonOutput(array::add, out.path() + "[" + array.size() + "]"), value);
+            out.write(array);
+        }, in -> {
+            if (in.array().size() != parts.length) throw in.expected("array of length " + parts.length);
+            return reader.decode(in);
+        });
     }
 
-    private static <V> void append(JsonOutput out, JsonArray array, JsonCodec<V> codec, V value) {
-        codec.encode(new JsonOutput(array::add, out.path() + "[" + array.size() + "]"), value);
+    private static <T, V> Encoder<JsonOutput, T> part(JsonCodec<V> codec, Function<T, V> get) {
+        return (out, value) -> codec.encode(out, get.apply(value));
     }
 
     @FunctionalInterface
@@ -141,15 +146,9 @@ public interface JsonCodec<T> extends Codec<JsonInput, JsonOutput, T>, JsonDecod
             JsonCodec<A> a, Function<T, A> getA,
             JsonCodec<B> b, Function<T, B> getB,
             Constructor2<A, B, T> constructor) {
-        return of((out, value) -> {
-            var array = new JsonArray();
-            append(out, array, a, getA.apply(value));
-            append(out, array, b, getB.apply(value));
-            out.write(array);
-        }, in -> {
-            tupleInput(in, 2);
-            return constructor.create(a.decode(in.index(0)), b.decode(in.index(1)));
-        });
+        return tupleOf(in -> constructor.create(
+                a.decode(in.index(0)), b.decode(in.index(1))),
+                part(a, getA), part(b, getB));
     }
 
     @FunctionalInterface
@@ -170,16 +169,9 @@ public interface JsonCodec<T> extends Codec<JsonInput, JsonOutput, T>, JsonDecod
             JsonCodec<B> b, Function<T, B> getB,
             JsonCodec<C> c, Function<T, C> getC,
             Constructor3<A, B, C, T> constructor) {
-        return of((out, value) -> {
-            var array = new JsonArray();
-            append(out, array, a, getA.apply(value));
-            append(out, array, b, getB.apply(value));
-            append(out, array, c, getC.apply(value));
-            out.write(array);
-        }, in -> {
-            tupleInput(in, 3);
-            return constructor.create(a.decode(in.index(0)), b.decode(in.index(1)), c.decode(in.index(2)));
-        });
+        return tupleOf(in -> constructor.create(
+                a.decode(in.index(0)), b.decode(in.index(1)), c.decode(in.index(2))),
+                part(a, getA), part(b, getB), part(c, getC));
     }
 
     @FunctionalInterface
@@ -202,17 +194,9 @@ public interface JsonCodec<T> extends Codec<JsonInput, JsonOutput, T>, JsonDecod
             JsonCodec<C> c, Function<T, C> getC,
             JsonCodec<D> d, Function<T, D> getD,
             Constructor4<A, B, C, D, T> constructor) {
-        return of((out, value) -> {
-            var array = new JsonArray();
-            append(out, array, a, getA.apply(value));
-            append(out, array, b, getB.apply(value));
-            append(out, array, c, getC.apply(value));
-            append(out, array, d, getD.apply(value));
-            out.write(array);
-        }, in -> {
-            tupleInput(in, 4);
-            return constructor.create(a.decode(in.index(0)), b.decode(in.index(1)), c.decode(in.index(2)), d.decode(in.index(3)));
-        });
+        return tupleOf(in -> constructor.create(
+                a.decode(in.index(0)), b.decode(in.index(1)), c.decode(in.index(2)), d.decode(in.index(3))),
+                part(a, getA), part(b, getB), part(c, getC), part(d, getD));
     }
 
     @FunctionalInterface
