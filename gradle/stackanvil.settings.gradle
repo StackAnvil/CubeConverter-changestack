@@ -15,7 +15,7 @@ gradle.beforeProject { project ->
 }
 
 gradle.beforeProject { project ->
-    if (project.path in [':molang', ':molang-modern']) {
+    if (project.path in [':molang', ':molang-modern', ':vv-pack-io', ':vv-json-ui']) {
         project.pluginManager.withPlugin('maven-publish') {
             def repo = project.providers.gradleProperty('stackanvilMavenRepo')
             if (repo.present) {
