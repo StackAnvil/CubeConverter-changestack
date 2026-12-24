@@ -97,7 +97,7 @@ public final class PackResources {
     private final Supplier<PackSounds> sounds = lazy(this::loadSounds);
     private final Map<String, LanguageTable> languages = new ConcurrentHashMap<>();
     private final Supplier<List<List<File>>> documents = lazy(this::discover);
-    private final Supplier<Map<String, ClientItem>> items = lazy(() -> definitions("items/", ClientItem.DECODER, ClientItem::identifier));
+    private final Supplier<Map<String, ClientItem>> items = lazy(this::loadItems);
     private final Supplier<Map<String, ClientBiome>> biomes = lazy(() -> definitions("biomes/", input -> {
         var biome = ClientBiome.DECODER.decode(input);
         biome.skyRgb();
@@ -367,7 +367,7 @@ public final class PackResources {
     /** Look up by extensionless texture path. Never merge channels across layers. */
     public ResourceIndex<TextureSet> textureSets() { return textureSets.get(); }
 
-    /** Resolve all images against the winning definition. A missing image invalidates the whole set. */
+    /** Resolve the color layer locally. Auxiliary images are validated when requested. */
     public TextureSet.Resolved textureSet(String name) {
         var entry = textureSets().find(name).orElse(null);
         if (entry == null) return null;
@@ -404,14 +404,13 @@ public final class PackResources {
 
     public Texture texture(String name) { return texture(name, Texture::new); }
 
-    /** Search layers before extensions. A reader can reject an unusable image by returning null. */
+    /** Resolve the winning file before decoding. A corrupt override still shadows lower layers. */
     public <T> T texture(String name, BiFunction<Layer, String, T> reader) {
         for (int i = layers.size() - 1; i >= 0; i--) {
             var layer = layers.get(i);
             String path = layer.files.resolveTexture(name);
             if (path == null) continue;
-            T result = reader.apply(layer, path);
-            if (result != null) return result;
+            return reader.apply(layer, path);
         }
         return null;
     }
@@ -514,6 +513,16 @@ public final class PackResources {
         scan(directory, file -> {
             T value = decoder.decode(file.json(), file.path);
             result.put(key(id.apply(value)), value);
+        });
+        return Collections.unmodifiableMap(result);
+    }
+
+    private Map<String, ClientItem> loadItems() {
+        var result = new LinkedHashMap<String, ClientItem>();
+        scan("items/", file -> {
+            var decoder = ClientItem.recovering(error -> report.accept(new Problem(file.pack.name, file.path, error)));
+            var item = decoder.decode(file.json(), file.path);
+            result.put(key(item.identifier()), item);
         });
         return Collections.unmodifiableMap(result);
     }
