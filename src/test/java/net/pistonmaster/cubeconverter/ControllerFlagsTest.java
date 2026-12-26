@@ -13,7 +13,7 @@ class ControllerFlagsTest {
                   "controller.render.speech":{"rebuild_animation_matrices":true,"filter_lighting":false},
                   "controller.render.eye":{"arrays":{"textures":{"array.eye":["texture.open"]}},
                     "filter_lighting":true,"rebuild_animation_matrices":false},
-                  "controller.render.base":{}}}
+                  "controller.render.base":{}}} // end
                 """);
         assertTrue(controllers.get(0).rebuildAnimationMatrices());
         assertFalse(controllers.get(0).filterLighting());

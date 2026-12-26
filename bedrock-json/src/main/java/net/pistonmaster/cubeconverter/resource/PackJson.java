@@ -11,25 +11,36 @@ import com.google.gson.stream.JsonToken;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
 
 /** Allow comments through the end of the document while still rejecting a second root. */
 public final class PackJson {
     private PackJson() {}
 
     // Use Gson's tree reader directly so browser builds don't need reflective JVM adapters.
-    private static <T extends JsonElement> T read(String text, Class<T> type) {
+    public static JsonElement parse(String text) {
         try (var reader = new JsonReader(new StringReader(text.trim()))) {
             reader.setStrictness(Strictness.LENIENT);
             var value = JsonParser.parseReader(reader);
             if (reader.peek() != JsonToken.END_DOCUMENT) throw new JsonSyntaxException("Multiple JSON roots");
-            if (value.isJsonNull()) return null;
-            if (!type.isInstance(value)) throw new JsonSyntaxException("Unexpected JSON root");
-            return type.cast(value);
+            return value;
         } catch (IOException error) {
             throw new JsonSyntaxException(error);
         }
     }
 
+    public static JsonElement parse(byte[] bytes) {
+        return parse(new String(bytes, StandardCharsets.UTF_8));
+    }
+
+    private static <T extends JsonElement> T read(String text, Class<T> type) {
+        var value = parse(text);
+        if (value.isJsonNull()) return null;
+        if (!type.isInstance(value)) throw new JsonSyntaxException("Unexpected JSON root");
+        return type.cast(value);
+    }
+
+    public static JsonObject object(byte[] bytes) { return object(new String(bytes, StandardCharsets.UTF_8)); }
     public static JsonObject object(String text) { return read(text, JsonObject.class); }
     static JsonArray array(String text) { return read(text, JsonArray.class); }
 }

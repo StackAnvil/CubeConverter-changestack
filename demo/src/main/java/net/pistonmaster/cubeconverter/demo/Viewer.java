@@ -44,6 +44,7 @@ import net.pistonmaster.cubeconverter.particle.ParticleDocument;
 import net.pistonmaster.cubeconverter.resource.AttachableIndex;
 import net.pistonmaster.cubeconverter.resource.BoneMaterials;
 import net.pistonmaster.cubeconverter.resource.ModelComposition;
+import net.pistonmaster.cubeconverter.resource.PackJson;
 import net.pistonmaster.cubeconverter.resource.PackLayout;
 import net.pistonmaster.cubeconverter.resource.PackManifest;
 import net.pistonmaster.cubeconverter.resource.PackManifestReader;
@@ -129,7 +130,7 @@ public final class Viewer {
     }
 
     private BedrockGeometryModel read(String document, int index) {
-        var input = ModelInput.decoder(index).decode(JsonParser.parseString(document));
+        var input = ModelInput.decoder(index).decode(PackJson.parse(document));
         if (input.item != null) imported = input.item;
         if (input.legacy) legacy.add(input.geometry.identifier());
         return input.geometry;
@@ -218,7 +219,7 @@ public final class Viewer {
 
     @JSExport
     public void compose(String doc, int index, String parent) {
-        var part = BedrockGeometryModel.fromJson(JsonParser.parseString(doc).getAsJsonObject()).get(index);
+        var part = BedrockGeometryModel.fromJson(PackJson.object(doc)).get(index);
         String prefix = parts == 0 ? "part." : "part" + (parts + 1) + ".";
         selected = ModelComposition.attach(selected, part, prefix, parent);
         parts++;
@@ -304,7 +305,7 @@ public final class Viewer {
 
     @JSExport
     public static String atlas(String document) {
-        var atlas = TextureAtlas.read(JsonParser.parseString(document).getAsJsonObject());
+        var atlas = TextureAtlas.read(PackJson.object(document));
         var paths = new HashMap<String, String>();
         atlas.tiles().forEach((name, tile) -> {
             String path = tile.path(0);
@@ -317,7 +318,7 @@ public final class Viewer {
     @JSExport
     public static String sounds(String definitions) {
         var samples = new HashMap<String, ViewerJson.Sound>();
-        for (var entry : ResourceLibrary.SOUND_ENTRIES.decode(JsonParser.parseString(definitions))) {
+        for (var entry : ResourceLibrary.SOUND_ENTRIES.decode(PackJson.parse(definitions))) {
             try {
                 var sound = entry.definition();
                 var sample = sound.select(bound -> 0);
@@ -336,7 +337,7 @@ public final class Viewer {
 
     @JSExport
     public static String subpacks(String manifest) {
-        return JsonCodecs.STRING.map().encode(PackManifestReader.subpacks(JsonParser.parseString(manifest).getAsJsonObject())).toString();
+        return JsonCodecs.STRING.map().encode(PackManifestReader.subpacks(PackJson.object(manifest))).toString();
     }
 
     private record PackInput(PackManifestReader.Document manifest, String selected, List<String> paths) {
@@ -454,7 +455,7 @@ public final class Viewer {
     public float animate(String body) {
         actor = null;
         surfaces = null;
-        var clip = body.isEmpty() ? null : AnimationClip.read(JsonParser.parseString(body).getAsJsonObject(),
+        var clip = body.isEmpty() ? null : AnimationClip.read(PackJson.object(body),
                 1024, 4096, 1024, 3600);
         player = clip == null ? null : new ClipPlayer(this, clip);
         repeat = clip != null && clip.timing().loop() == AnimationTiming.Loop.REPEAT;

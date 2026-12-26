@@ -70,7 +70,7 @@ public final class PackResources {
             String path = PackLayout.manifest(files);
             if (path == null) return null;
             byte[] data = files.get(path);
-            var manifest = PackJson.object(new String(data, StandardCharsets.UTF_8));
+            var manifest = PackJson.object(data);
             return PackManifestReader.DOCUMENT.decode(manifest);
         }
     }

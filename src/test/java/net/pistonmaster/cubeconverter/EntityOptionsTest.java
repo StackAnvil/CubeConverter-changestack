@@ -26,11 +26,11 @@ class EntityOptionsTest {
     void scalarInitializationIsOneStatementForActorsAndAttachables() {
         var entity = BedrockDataParser.parseEntity("""
                 {"minecraft:client_entity":{"description":{"identifier":"test:actor",
-                  "scripts":{"initialize":"v.x=1;v.y=2;"}}}}
+                  "scripts":{"initialize":"v.x=1;v.y=2;"}}}} // end
                 """);
         var attachable = BedrockDataParser.parseAttachable("""
                 {"minecraft:attachable":{"description":{"identifier":"test:hat",
-                  "scripts":{"initialize":"v.x=1;v.y=2;"}}}}
+                  "scripts":{"initialize":"v.x=1;v.y=2;"}}}} /* end */
                 """);
         assertEquals(List.of("v.x=1;v.y=2;"), entity.scripts().initialize());
         assertEquals(entity.scripts().initialize(), attachable.scripts().initialize());

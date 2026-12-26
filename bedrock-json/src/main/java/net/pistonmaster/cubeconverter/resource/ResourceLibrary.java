@@ -14,7 +14,6 @@ import net.pistonmaster.cubeconverter.parser.bedrock.geometry.BedrockGeometryPar
 import net.pistonmaster.cubeconverter.parser.bedrock.geometry.LegacyGeometry;
 import net.pistonmaster.cubeconverter.particle.ParticleDefinition;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -215,7 +214,7 @@ public final class ResourceLibrary {
         for (var layer : layers) {
             byte[] bytes = layer.get("sounds/sound_definitions.json");
             if (bytes == null) continue;
-            for (var entry : SOUND_ENTRIES.decode(PackJson.object(new String(bytes, StandardCharsets.UTF_8)))) {
+            for (var entry : SOUND_ENTRIES.decode(PackJson.object(bytes))) {
                 try {
                     sounds.put(entry.name(), compile.apply(entry.definition()));
                 } catch (IllegalArgumentException invalid) {

@@ -2,7 +2,6 @@ package net.pistonmaster.cubeconverter.resource;
 
 import com.google.gson.JsonObject;
 
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Function;
@@ -31,7 +30,7 @@ public enum ActorDefinitions {
 
     public Map<String, Definition<JsonObject>> layer(PackFiles<byte[]> files, boolean rejectConflicts) {
         return layer(files, (path, bytes, section) -> {
-            var document = PackJson.object(new String(bytes, StandardCharsets.UTF_8));
+            var document = PackJson.object(bytes);
             var values = document.getAsJsonObject(section);
             if (values == null) return null;
             String version = document.has("format_version") ? document.get("format_version").getAsString() : null;
