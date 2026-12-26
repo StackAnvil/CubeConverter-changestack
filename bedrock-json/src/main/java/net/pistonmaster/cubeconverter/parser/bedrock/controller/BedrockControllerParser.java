@@ -8,7 +8,7 @@ import net.pistonmaster.cubeconverter.codec.JsonCodec;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
 import net.pistonmaster.cubeconverter.data.bedrock.controller.BedrockRenderController;
-import net.pistonmaster.cubeconverter.util.GsonUtil;
+import net.pistonmaster.cubeconverter.resource.PackJson;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -32,7 +32,7 @@ public class BedrockControllerParser {
             DEFINITIONS.defaulted("render_controllers", List.of());
 
     public static List<BedrockRenderController> parse(final String json) {
-        return parse(GsonUtil.getGson().fromJson(json.trim(), JsonObject.class));
+        return parse(PackJson.object(json));
     }
 
     public static List<BedrockRenderController> parse(final JsonObject json) {

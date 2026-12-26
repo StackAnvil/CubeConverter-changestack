@@ -3,7 +3,6 @@ package net.pistonmaster.cubeconverter.resource;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -35,7 +34,7 @@ public final class EntityCatalog {
     private static int[] effectiveVersion(List<PackFiles<byte[]>> layers, int[] client) {
         for (int i = layers.size() - 1; i >= 0; i--) {
             byte[] manifest = layers.get(i).get("manifest.json");
-            if (manifest == null || !(json(manifest).get("header") instanceof JsonObject header)
+            if (manifest == null || !(PackJson.object(manifest).get("header") instanceof JsonObject header)
                     || !header.has("min_engine_version")) continue;
             var declared = EntityLayers.engineVersion(header.get("min_engine_version"));
             return Arrays.compare(declared, client) <= 0 ? declared : client;
@@ -43,12 +42,8 @@ public final class EntityCatalog {
         return client;
     }
 
-    private static JsonObject json(byte[] bytes) {
-        return PackJson.object(new String(bytes, StandardCharsets.UTF_8));
-    }
-
     private static JsonObject entity(byte[] bytes) {
-        return json(bytes).getAsJsonObject("minecraft:client_entity");
+        return PackJson.object(bytes).getAsJsonObject("minecraft:client_entity");
     }
 
     public JsonObject resolve(String identifier) {

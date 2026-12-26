@@ -17,6 +17,7 @@
  */
 package net.pistonmaster.cubeconverter.io;
 
+import com.google.gson.JsonSyntaxException;
 import net.pistonmaster.cubeconverter.resource.PackFiles;
 import org.junit.jupiter.api.Test;
 
@@ -27,6 +28,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipException;
 
@@ -38,6 +40,23 @@ class BedrockPackIOTest {
             {"format_version":2,"header":{"name":"Test","uuid":"00000000-0000-0000-0000-000000000001","version":[1,0,0]},
              "subpacks":[{"folder_name":"hd","name":"High","memory_tier":1}]}
             """);
+
+    @Test void readsCommentsThroughTheEndOfEitherManifestWithoutChangingTheFile() throws Exception {
+        String manifest = new String(MANIFEST, StandardCharsets.UTF_8).replace("Test", "https://example.org/*literal*/");
+        for (String path : List.of("manifest.json", "wrapper/pack_manifest.json")) {
+            for (String suffix : List.of("// end", "/* } */", "// first\r\n/* second */")) {
+                byte[] source = bytes("\uFEFF/* header */" + manifest + suffix);
+                try (var opened = BedrockPackIO.open(BedrockPackIO.write(PackFiles.of(Map.of(path, source))))) {
+                    assertEquals("https://example.org/*literal*/", opened.pack().manifest().name());
+                    assertArrayEquals(source, opened.pack().files().get(path.substring(path.lastIndexOf('/') + 1)));
+                }
+            }
+            for (String suffix : List.of("{}", "/* unfinished", "// comment\n{}", "/junk")) {
+                var zip = BedrockPackIO.write(PackFiles.of(Map.of(path, bytes(manifest + suffix))));
+                assertThrows(JsonSyntaxException.class, () -> BedrockPackIO.open(zip), suffix);
+            }
+        }
+    }
 
     @Test void wrappedPackRetainsEditsAcrossSubpackSelections() throws Exception {
         byte[] zip = BedrockPackIO.write(PackFiles.of(Map.of("root/manifest.json", MANIFEST,
@@ -73,7 +92,7 @@ class BedrockPackIOTest {
         byte[] key = bytes("1234567890123456");
         byte[] fileKey = bytes("abcdefghijklmnop");
         byte[] entries = encrypt(key, bytes("""
-                {"content":[{"path":"manifest.json"},{"path":"sample","key":"abcdefghijklmnop"}]}
+                {"content":[{"path":"manifest.json"},{"path":"sample","key":"abcdefghijklmnop"}]} /* end */
                 """));
         byte[] header = {0,0,0,0,(byte) 0xfc,(byte) 0xb9,(byte) 0xcf,(byte) 0x9b,0,0,0,0,0,0,0,0,3,'a','b','c'};
         byte[] contents = Arrays.copyOf(header, 256 + entries.length);

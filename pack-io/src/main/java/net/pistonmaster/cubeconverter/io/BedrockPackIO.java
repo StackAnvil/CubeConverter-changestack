@@ -17,11 +17,10 @@
  */
 package net.pistonmaster.cubeconverter.io;
 
-import com.google.gson.JsonObject;
 import net.pistonmaster.cubeconverter.resource.BedrockResourcePack;
 import net.pistonmaster.cubeconverter.resource.PackFiles;
+import net.pistonmaster.cubeconverter.resource.PackJson;
 import net.pistonmaster.cubeconverter.resource.PackView;
-import net.pistonmaster.cubeconverter.util.GsonUtil;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
@@ -49,7 +48,7 @@ public final class BedrockPackIO implements AutoCloseable {
 
     private BedrockPackIO(PackArchive archive) {
         this.archive = archive;
-        pack = BedrockResourcePack.open(archive, BedrockPackIO::json);
+        pack = BedrockResourcePack.open(archive);
     }
 
     public static BedrockPackIO open(byte[] bytes) throws IOException {
@@ -85,10 +84,6 @@ public final class BedrockPackIO implements AutoCloseable {
     public PackView<byte[]> selectOrBase(String folder) { return pack.selectOrBase(folder); }
     @Override public void close() throws IOException { archive.close(); }
 
-    private static JsonObject json(byte[] bytes) {
-        return GsonUtil.getGson().fromJson(new String(bytes, StandardCharsets.UTF_8).trim(), JsonObject.class);
-    }
-
     public static boolean encrypted(PackFiles<byte[]> files) {
         byte[] bytes = files.get("contents.json");
         return bytes != null && bytes.length >= HEADER.length && Arrays.equals(bytes, 0, HEADER.length, HEADER, 0, HEADER.length);
@@ -104,7 +99,7 @@ public final class BedrockPackIO implements AutoCloseable {
         try {
             Cipher cipher = Cipher.getInstance("AES/CFB8/NoPadding");
             byte[] manifest = decode(cipher, key, bytes, 256);
-            var contents = PackContents.read(json(manifest));
+            var contents = PackContents.read(PackJson.object(manifest));
             var updates = new LinkedHashMap<String, byte[]>();
             for (var entry : contents.entries()) {
                 if (entry.key() == null || PLAIN.contains(entry.path())) continue;

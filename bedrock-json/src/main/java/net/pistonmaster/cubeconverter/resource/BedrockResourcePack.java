@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
-/** One manifest and its root-relative files. The host supplies archive access and JSON decoding. */
+/** One manifest and its root-relative files. The host supplies archive access and may override JSON decoding. */
 public final class BedrockResourcePack<T> {
     private final PackFiles<T> files;
     private final PackManifestReader.Document manifest;
@@ -19,6 +19,11 @@ public final class BedrockResourcePack<T> {
         this.manifest = PackManifestReader.DOCUMENT.decode(json);
         this.graph = manifest.graph();
         this.subpacks = PackManifestReader.subpacks(json);
+    }
+
+    /** Open UTF-8 Bedrock files using the same JSON reader as the resource catalogs. */
+    public static BedrockResourcePack<byte[]> open(PackFiles<byte[]> files) {
+        return open(files, PackJson::object);
     }
 
     /** Prefer a root manifest, otherwise require exactly one wrapped manifest. */

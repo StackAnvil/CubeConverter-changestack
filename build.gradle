@@ -81,7 +81,7 @@ dependencies {
 }
 
 group = 'org.oryxel.cube'
-version = '2.9.5'
+version = '2.9.6'
 description = 'cubeconverter'
 
 // Both legacy artifacts include the same runtime bytecode. File dependencies keep

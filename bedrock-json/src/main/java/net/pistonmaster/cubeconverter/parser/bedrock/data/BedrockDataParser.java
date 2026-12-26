@@ -8,7 +8,7 @@ import net.pistonmaster.cubeconverter.data.bedrock.BedrockActorData;
 import net.pistonmaster.cubeconverter.data.bedrock.BedrockAttachableData;
 import net.pistonmaster.cubeconverter.data.bedrock.BedrockEntityData;
 import net.pistonmaster.cubeconverter.data.bedrock.BedrockEntityOptions;
-import net.pistonmaster.cubeconverter.util.GsonUtil;
+import net.pistonmaster.cubeconverter.resource.PackJson;
 
 import java.util.List;
 import java.util.function.Function;
@@ -17,12 +17,12 @@ public final class BedrockDataParser {
     private BedrockDataParser() {}
 
     public static BedrockEntityData parseEntity(final String json) {
-        JsonElement element = GsonUtil.getGson().fromJson(json, JsonElement.class);
+        JsonElement element = PackJson.parse(json);
         return element instanceof JsonObject object ? parseEntity(object) : null;
     }
 
     public static BedrockAttachableData parseAttachable(final String json) {
-        JsonElement element = GsonUtil.getGson().fromJson(json, JsonElement.class);
+        JsonElement element = PackJson.parse(json);
         return element instanceof JsonObject object ? parseAttachable(object) : null;
     }
 
