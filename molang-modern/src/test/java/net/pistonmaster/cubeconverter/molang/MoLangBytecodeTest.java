@@ -22,6 +22,7 @@ import net.pistonmaster.cubeconverter.molang.parser.ast.Expression;
 import net.pistonmaster.cubeconverter.molang.runtime.Scope;
 import net.pistonmaster.cubeconverter.molang.runtime.value.ArrayValue;
 import net.pistonmaster.cubeconverter.molang.runtime.value.Function;
+import net.pistonmaster.cubeconverter.molang.runtime.value.JavaValue;
 import net.pistonmaster.cubeconverter.molang.runtime.value.MutableObjectBinding;
 import net.pistonmaster.cubeconverter.molang.runtime.value.NumberValue;
 import net.pistonmaster.cubeconverter.molang.runtime.value.ObjectProperty;
@@ -35,6 +36,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -69,10 +71,12 @@ class MoLangBytecodeTest {
         "array.numbers[q.answer(1, 1)] + array.numbers[-3] + array.numbers[17]",
         "q.answer(4, 5) * q.flag + q.name.length",
         "q.name == 'steve' ? 1 : 0; return 'abc' == 'abc';",
+        "v.s = 'abc'; v.n = 11513291 * math.pow(2, 65); return (v.s == v.n) && (v.n != v.s);",
+        "v.s = 'hello'; return v.s + v.zero;",
         "v.text = 'abc'; return v.text != 'abd';",
         "v.s == 'x' || v.s == 3",
         "math.sin(90) + math.clamp(v.a, 0, 3) + math.pi",
-        "return math.pow(3) + math.lerp(2, 6) + math.max(1, 2, v.n = 9) + v.n;",
+        "return math.pow(3, 2) + math.lerp(2, 6, 0.5) + math.max(1, v.n = 9) + v.n;",
         "math.lerprotate(10, 350, 0.5) + math.min_angle(-190) + math.ease_in_out_sine(0, 1, 0.3) + math.sign(-v.a)",
         "return (v.result = 4);",
         "return (t.x = 3);",
@@ -87,7 +91,7 @@ class MoLangBytecodeTest {
         "v.zero ? { return 5; } : { v.after = 1; }; return 2;",
         "v.a ? { return v.a * 3; }; return 2;",
         "v.fn = q.answer; return v.fn;",
-        "q.missing_query(1) + q.answer()",
+        "q.missing_query(1) + q.answer(0)",
         "v.a = v.a * 1.5; v.a = v.a - 0.25; return v.a;",
         "v.a = 1 / 0 * 0; v.b = math.sqrt(-1); return v.a + v.b;",
         "v.b = v.a; v.c = v.b; return v.c;",
@@ -100,6 +104,22 @@ class MoLangBytecodeTest {
         "v.a = 3; v.a;",
         "1; 2; 3;"
     );
+
+    @Test
+    void generatedDivisionPreservesTheSelectedRulesAndEvaluatesEachOperandOnce() throws IOException {
+        final Scope scope = Scope.standard();
+        final var eval = MoLangEngine.createReusableEvaluation(scope);
+        final var source = "v.n = 0; return (v.n = v.n + 1) / -(v.n = v.n + 1);";
+        for (final var version : List.of("1.19.50", "1.19.60")) {
+            final var expression = MoLangEngine.parse(source, MoLangParser.Rules.forPack(version));
+            assertTrue(MoLangBytecode.compile((MoLangControlFlow.Lowered) expression));
+            assertEquals(version.equals("1.19.50") ? .5F : -.5F, eval.number(expression));
+            assertEquals(2F, MoLangEngine.eval(scope, "v.n").getAsNumber());
+        }
+        final var tiny = MoLangEngine.parse("v.d = 0.0000001; return 1 / v.d;");
+        assertTrue(MoLangBytecode.compile((MoLangControlFlow.Lowered) tiny));
+        assertEquals(0F, eval.number(tiny));
+    }
 
     @Test
     void repeatedEvaluationLoadsTheCompilerAndPreservesTheResult() throws Exception {
@@ -125,6 +145,17 @@ class MoLangBytecodeTest {
             compare(source, false);
             compare(source, true);
         }
+    }
+
+    @Test
+    void generatedEmptyArrayAccessEvaluatesTheIndexOnce() throws IOException {
+        final Scope scope = scope(true);
+        final var arrays = new MutableObjectBinding();
+        arrays.set("empty", ArrayValue.of());
+        scope.set("array", arrays);
+        final var program = MoLangEngine.parse("v.n=0; v.x=array.empty[v.n=v.n+1]; return v.n+v.x;");
+        assertTrue(MoLangBytecode.compile((MoLangControlFlow.Lowered) program));
+        assertEquals(1F, MoLangEngine.eval(scope, program).getAsNumber());
     }
 
     @Test
@@ -169,6 +200,27 @@ class MoLangBytecodeTest {
     }
 
     @Test
+    void generatedArithmeticCombinesCoefficientsBeforeReadingVariables() throws IOException {
+        for (final boolean slotted : List.of(false, true)) {
+            final var program = MoLangEngine.parse("v.a=1; v.s='armor'; return v.a+16777216-16777216==1"
+                    + " && v.a+math.pow(2,24)-16777216==1 && v.s*2*0.5=='armor' && v.s+math.abs(0)=='armor';");
+            assertTrue(MoLangBytecode.compile((MoLangControlFlow.Lowered) program));
+            assertEquals(1F, MoLangEngine.eval(scope(slotted), program).getAsNumber());
+        }
+    }
+
+    @Test
+    void generatedMathOnlyClearsDomainErrorsOnVariableStores() throws IOException {
+        for (final boolean slotted : List.of(false, true)) {
+            final Scope scope = scope(slotted);
+            final var program = MoLangEngine.parse("v.a=math.sqrt(-1); v.b=math.inverse_lerp(1,1,2); "
+                    + "return math.sqrt(-1)!=0 && v.a==0 && v.b==0 && math.mod(1,v.zero)==0 && math.copy_sign(1,-v.zero)==1;");
+            assertTrue(MoLangBytecode.compile((MoLangControlFlow.Lowered) program));
+            assertEquals(1F, MoLangEngine.eval(scope, program).getAsNumber());
+        }
+    }
+
+    @Test
     void generatedClassesMatchTheClosuresForRandomExpressions() throws IOException {
         final Random random = new Random(0x6D6F6C616E67L);
         int compared = 0;
@@ -208,6 +260,20 @@ class MoLangBytecodeTest {
         }
     }
 
+    @Test
+    void generatedArrowsReadTheOwnerBoundForEachItem() throws IOException {
+        final var script = MoLangEngine.parse("v.a+c.owner->v.a");
+        assertTrue(MoLangBytecode.compile((MoLangControlFlow.Lowered) script));
+        final Scope item = scope(true);
+        final var evaluation = MoLangEngine.createReusableEvaluation(item);
+        for (final int value : List.of(5, 3)) {
+            final Scope actor = Scope.standard();
+            ((ObjectValue) actor.get("v")).set("a", Value.of(value));
+            ((ObjectValue) item.get("c")).set("owner", new JavaValue(actor, Map.of("variable.a", "public")));
+            assertEquals(2 + value, evaluation.number(script));
+        }
+    }
+
     private static String outcome(final Supplier<Value> evaluation) {
         try {
             return describe(evaluation.get());
@@ -235,6 +301,17 @@ class MoLangBytecodeTest {
             result.add(name + "=" + (property == null ? "unset" : describe(property.value())));
         }
         return result;
+    }
+
+    @Test
+    void generatedFieldWritesPreserveSiblingsAndSnapshotsInBothVariableStores() throws IOException {
+        final var program = MoLangEngine.parse("v.obj.x=1; v.obj=8; v.obj.nested.y=2; t.copy=v.obj; "
+                + "for_each(v.obj.item,array.numbers,{v.obj.x=v.obj.x+v.obj.item;}); "
+                + "return t.copy==8 && t.copy.x==1 && t.copy.nested.y==2 && v.obj.x==11 && v.obj.item==4;");
+        assertTrue(MoLangBytecode.compile((MoLangControlFlow.Lowered) program));
+        for (final boolean slotted : List.of(false, true)) {
+            assertEquals(1F, MoLangEngine.eval(scope(slotted), program).getAsNumber());
+        }
     }
 
     private static Scope scope(final boolean slotted) {

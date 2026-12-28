@@ -86,6 +86,11 @@ class BedrockPackIOTest {
             assertTrue(archive.contains("alpha"));
             assertThrows(UncheckedIOException.class, () -> archive.get("alpha"));
         }
+        try (var archive = new PackArchive(zip)) {
+            archive.put("alpha", bytes("edited"));
+            assertArrayEquals(bytes("edited"), archive.get("alpha"));
+            assertThrows(ZipException.class, archive::materialize);
+        }
     }
 
     @Test void checksPackIdentityAndReadsOnlyFilesWithSuppliedKeys() throws Exception {

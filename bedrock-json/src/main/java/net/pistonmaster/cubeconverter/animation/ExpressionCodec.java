@@ -35,8 +35,8 @@ public final class ExpressionCodec {
         String hex = in.required().getAsString();
         if (!hex.matches("#[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?")) throw in.expected("#RRGGBB or #AARRGGBB");
         long packed = Long.parseLong(hex.substring(1), 16);
-        return List.of(channel(packed, 16), channel(packed, 8), channel(packed, 0),
-                hex.length() == 7 ? new Expression.Constant(1) : channel(packed, 24));
+        // Particle hex colors are packed ARGB. Only a three-element array supplies an implicit opaque alpha.
+        return List.of(channel(packed, 16), channel(packed, 8), channel(packed, 0), channel(packed, 24));
     });
 
     private static Expression channel(long packed, int shift) {

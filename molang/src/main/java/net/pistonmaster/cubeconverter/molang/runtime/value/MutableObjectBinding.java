@@ -27,6 +27,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import net.pistonmaster.cubeconverter.molang.runtime.util.CaseInsensitiveStringHashMap;
 
+import java.util.Collections;
 import java.util.Map;
 
 import static java.util.Objects.requireNonNull;
@@ -64,12 +65,30 @@ public class MutableObjectBinding implements ObjectValue {
         return true;
     }
 
+    /** The host can inspect names without gaining a write path around block(). */
+    @Override
+    public @NotNull Map<String, ObjectProperty> entries() {
+        return Collections.unmodifiableMap(this.properties);
+    }
+
+    // A binding contributes named fields, not a scalar value. Keep its scalar conversions
+    // independent of enumeration, including for self-referential host bindings.
+    @Override
+    public boolean getAsBoolean() {
+        return false;
+    }
+
+    @Override
+    public @NotNull String getAsString() {
+        return "{}";
+    }
+
     public void setAllFrom(MutableObjectBinding binding) {
         requireNonNull(binding, "binding");
         if (blocked) {
             throw new IllegalStateException("This object binding has been blocked!");
         }
-        this.properties.putAll(binding.properties);
+        binding.entries().forEach((name, property) -> this.set(name, property.value()));
     }
 
     public boolean blocked() {

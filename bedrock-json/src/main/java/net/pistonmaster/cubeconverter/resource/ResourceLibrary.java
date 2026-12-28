@@ -54,13 +54,15 @@ public final class ResourceLibrary {
     public static final ResourceSchema<BedrockGeometryModel> GEOMETRIES = new ResourceSchema<>("geometry",
             ResourceDocument::geometries, (input, library, name) ->
             BedrockGeometryParser.parse(input.object(), library::document).stream()
-                    .filter(model -> name.equals(model.identifier())).findFirst().orElse(null));
+                    .filter(model -> BedrockNames.lowercase(name).equals(BedrockNames.lowercase(model.identifier())))
+                    .findFirst().orElse(null));
 
     public static final ResourceSchema<ClientItem> ITEMS = ResourceSchema.described("minecraft:item", ClientItem.DECODER);
     public static final ResourceSchema<ClientBiome> BIOMES = ResourceSchema.described("minecraft:client_biome", ClientBiome.DECODER);
     public static final ResourceSchema<FogSettings> FOG = ResourceSchema.described("minecraft:fog_settings", FogSettings.DECODER);
     public static final ResourceSchema<ParticleDefinition> PARTICLES = ResourceSchema.described("particle_effect", ParticleDefinition.DECODER);
-    public static final ResourceSchema<BlockCulling> CULLING = ResourceSchema.described("minecraft:block_culling_rules", BlockCulling.DECODER);
+    public static final ResourceSchema<BlockCulling> CULLING = ResourceSchema.described("minecraft:block_culling_rules",
+            BlockCulling.fileDecoder(Integer.MAX_VALUE));
     public static final ResourceSchema<SoundDefinition> SOUNDS = new ResourceSchema<>("sound_definitions",
             (in, sink) -> soundDefinitions(in.object()).forEach((name, value) -> sink.add("sound_definitions", name, value)),
             (in, library, id) -> SoundDefinition.DECODER.decode(in));
@@ -87,23 +89,36 @@ public final class ResourceLibrary {
             "skins.json", ResourceDocument.whole("document", "skins.json"),
             "manifest.json", ResourceDocument.whole("document", "manifest.json"));
 
-    private static final List<ResourceDocument> ACTORS = List.of(
-            ResourceDocument.actor("minecraft:client_entity"), ResourceDocument.actor("minecraft:attachable"));
+    private static final List<String> ACTOR_SECTIONS = List.of("minecraft:client_entity", "minecraft:attachable");
+    private static final List<ResourceDocument> ACTORS = ACTOR_SECTIONS.stream().map(ActorDocument::discovery).toList();
 
     private static final List<ResourceDocument> SECTIONS = List.of(
             ResourceDocument.named("animations"), ResourceDocument.named("animation_controllers"),
             ResourceDocument.named("render_controllers"), GEOMETRIES.discovery);
 
-    private record Key(String section, String name) {}
+    private record Key(String section, String name) {
+        private String lookup() {
+            return ResourceIndex.folded(section) ? BedrockNames.lowercase(name) : name;
+        }
 
-    private final Map<Key, Definition> index = new LinkedHashMap<>();
+        @Override public int hashCode() {
+            return 31 * section.hashCode() + lookup().hashCode();
+        }
+
+        @Override public boolean equals(Object other) {
+            return other instanceof Key key && section.equals(key.section) && lookup().equals(key.lookup());
+        }
+    }
+
+    private record Indexed(String name, Definition file) {}
+    private final Map<Key, Indexed> index = new LinkedHashMap<>();
 
     public ResourceLibrary(List<Pack> packs) {
         this(packs, List.of());
     }
 
     public ResourceLibrary(List<Pack> packs, List<ResourceSchema<?>> additional) {
-        for (var file : ResourceStack.visible(packs)) {
+        for (var file : ResourceStack.visible(packs, document -> GeometryDocument.candidate(document, null))) {
             index(new Definition(file.pack(), file.path(), file.value()), additional);
         }
     }
@@ -112,10 +127,17 @@ public final class ResourceLibrary {
 
     /** Already layered documents must keep their input order, including repeated identifiers. */
     public static LibraryResult resolve(LibraryInput input, int[] targetVersion) {
-        var actors = resolveActors(input.actors(), targetVersion);
+        return resolve(input, targetVersion, targetVersion);
+    }
+
+    /** The top pack caps client entity selection independently of the client's geometry support. */
+    public static LibraryResult resolve(LibraryInput input, int[] targetVersion, int[] entityVersion) {
+        var actors = resolveActors(input.actors(), targetVersion, entityVersion);
         var selected = new LinkedHashMap<Key, Selected>();
         for (int i = 0; i < input.files().size(); i++) {
-            var root = new JsonInput(input.files().get(i), "$.files[" + i + "]");
+            var document = GeometryDocument.candidate(input.files().get(i), targetVersion);
+            if (document == null) continue;
+            var root = new JsonInput(document, "$.files[" + i + "]");
             for (var section : SECTIONS) section.read(root, (kind, id, value) ->
                     selected.put(new Key(kind, id), new Selected(value, root)));
         }
@@ -125,7 +147,10 @@ public final class ResourceLibrary {
         var renders = new LinkedHashMap<String, JsonObject>();
         var versions = new LinkedHashMap<String, String>();
         selected.forEach((key, entry) -> {
-            if (key.section.equals("geometry")) geometry.put(key.name, entry.value);
+            if (key.section.equals("geometry")) {
+                var source = GeometrySource.discover(entry.value).get(0);
+                geometry.put(source.identifier(), entry.value);
+            }
             if (input.references().isEmpty() && key.section.equals("animations"))
                 clips.put(key.name, entry.value.deepCopy());
         });
@@ -154,17 +179,22 @@ public final class ResourceLibrary {
         return result;
     }
 
-    private static List<JsonObject> resolveActors(List<List<JsonObject>> groups, int[] targetVersion) {
+    private static List<JsonObject> resolveActors(List<List<JsonObject>> groups, int[] targetVersion, int[] entityVersion) {
         var layers = new LinkedHashMap<Key, EntityLayers>();
         for (var group : groups) {
-            var candidates = new LinkedHashMap<Key, List<JsonObject>>();
-            ResourceDocument.Sink collect = (kind, id, actor) ->
-                    candidates.computeIfAbsent(new Key(kind, id), ignored -> new ArrayList<>()).add(actor);
+            var candidates = new LinkedHashMap<Key, List<EntityLayers.Definition>>();
             for (var doc : group) {
-                var root = JsonInput.root(doc);
-                for (var section : ACTORS) section.read(root, collect);
+                for (String section : ACTOR_SECTIONS) {
+                    var definition = ActorDocument.candidate(doc, section);
+                    if (definition == null) continue;
+                    candidates.computeIfAbsent(new Key(section, definition.identifier()), ignored -> new ArrayList<>())
+                            .add(definition);
+                }
             }
-            candidates.forEach((key, values) -> layers.computeIfAbsent(key, ignored -> new EntityLayers(targetVersion)).add(values));
+            candidates.forEach((key, values) -> {
+                var target = key.section.equals("minecraft:client_entity") ? entityVersion : targetVersion;
+                layers.computeIfAbsent(key, ignored -> new EntityLayers(target)).addPack(values);
+            });
         }
         var result = new ArrayList<JsonObject>();
         layers.forEach((key, layer) -> {
@@ -238,7 +268,8 @@ public final class ResourceLibrary {
 
     /** Names in discovery order, with the highest priority definition at each key. */
     public List<String> names(String section) {
-        return index.keySet().stream().filter(key -> key.section.equals(section)).map(Key::name).toList();
+        return index.entrySet().stream().filter(entry -> entry.getKey().section.equals(section))
+                .map(entry -> entry.getValue().name).toList();
     }
 
     private void index(Definition file, List<ResourceSchema<?>> additional) {
@@ -255,11 +286,16 @@ public final class ResourceLibrary {
     }
 
     private void put(Definition file, String section, String name, JsonObject value) {
-        index.put(new Key(section, name), file.copy(value));
+        index.put(new Key(section, name), new Indexed(name, file.copy(value)));
+    }
+
+    private Definition indexed(String section, String name) {
+        var entry = index.get(new Key(section, name));
+        return entry == null ? null : entry.file;
     }
 
     public Optional<Definition> find(String section, String name) {
-        var entry = index.get(new Key(section, name));
+        var entry = indexed(section, name);
         return entry == null ? Optional.empty() : Optional.of(entry.copy(entry.value));
     }
 
@@ -297,7 +333,7 @@ public final class ResourceLibrary {
 
     private Optional<TextureAtlas.Tile> tile(String atlas, String key) {
         if (key == null) return Optional.empty();
-        var entry = index.get(new Key("atlas", atlas));
+        var entry = indexed("atlas", atlas);
         if (entry == null) return Optional.empty();
         var data = new JsonInput(entry.value, entry.path).objectOrEmpty("texture_data");
         return Optional.ofNullable(data.get(key, TextureAtlas.OPTIONAL_TILE, null));
@@ -329,20 +365,22 @@ public final class ResourceLibrary {
 
     public <P, B, E extends Exception> Optional<RenderVisibility<P, B>> actorVisibility(
             String identifier, RenderVisibility.Compiler<P, E> compiler, Function<String, B> pattern) throws E {
-        var actor = index.get(new Key("minecraft:client_entity", identifier));
+        var actor = indexed("minecraft:client_entity", identifier);
         if (actor == null) return Optional.empty();
         return Optional.of(RenderVisibility.read(actor.value.getAsJsonObject("description"),
                 name -> find("render_controllers", name).map(Definition::value).orElse(null), compiler, pattern));
     }
 
     public Optional<BedrockGeometryModel> actorGeometry(String identifier, String alias) {
-        return find("minecraft:client_entity", identifier).map(entry -> entry.value.getAsJsonObject("description"))
-                .map(description -> description.getAsJsonObject("geometry")).map(geometry -> JsonInput.root(geometry).text(alias))
-                .flatMap(this::geometry);
+        var actor = indexed("minecraft:client_entity", identifier);
+        if (actor == null) return Optional.empty();
+        var aliases = JsonInput.root(actor.value).field("description").objectOrEmpty("geometry");
+        String key = BedrockNames.dictionaryKeys(aliases.object().keySet()).get(BedrockNames.lowercase(alias));
+        return key == null ? Optional.empty() : geometry(aliases.text(key));
     }
 
     private JsonObject document(String name) {
-        var entry = index.get(new Key(GEOMETRIES.section, name));
+        var entry = indexed(GEOMETRIES.section, name);
         return entry == null ? null : entry.value.deepCopy();
     }
 

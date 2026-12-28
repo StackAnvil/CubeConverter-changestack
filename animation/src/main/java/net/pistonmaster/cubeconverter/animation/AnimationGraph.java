@@ -1,5 +1,7 @@
 package net.pistonmaster.cubeconverter.animation;
 
+import net.pistonmaster.cubeconverter.resource.BedrockNames;
+
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -13,7 +15,7 @@ public abstract class AnimationGraph<C, A, E extends Exception> {
     private final Map<String, A> clips = new LinkedHashMap<>();
 
     protected AnimationGraph(Map<String, String> aliases) {
-        this.aliases = Map.copyOf(aliases);
+        this.aliases = BedrockNames.dictionary(aliases);
     }
 
     protected abstract boolean isController(String name);
@@ -25,8 +27,13 @@ public abstract class AnimationGraph<C, A, E extends Exception> {
         return direct ? reference : aliases.get(reference);
     }
 
-    public final C resolvedController(String name) { return controllers.get(name); }
-    public final A resolvedClip(String name) { return clips.get(name); }
+    public final C resolvedController(String name) {
+        return name == null ? null : controllers.get(BedrockNames.lowercase(name));
+    }
+
+    public final A resolvedClip(String name) {
+        return name == null ? null : clips.get(BedrockNames.lowercase(name));
+    }
 
     /** Resolve before sampling so cycles fail without running scripts or creating players. */
     public final boolean resolve(String reference, boolean direct) throws E {
@@ -35,29 +42,30 @@ public abstract class AnimationGraph<C, A, E extends Exception> {
 
     private int visit(String name, Set<String> path) throws E {
         if (name == null || name.isEmpty()) return 0;
-        if (path.size() > 32 || !path.add(name))
+        String key = BedrockNames.lowercase(name);
+        if (path.size() > 32 || !path.add(key))
             throw new IllegalArgumentException("Cyclic or excessively deep actor controller " + name);
         try {
-            Integer height = heights.get(name);
+            Integer height = heights.get(key);
             if (height != null) {
                 if (path.size() + height > 34) throw new IllegalArgumentException("Excessive actor depth");
                 return height;
             }
             int depth = 1;
-            if (name.startsWith("controller.animation.") || isController(name)) {
+            if (key.startsWith("controller.animation.") || isController(name)) {
                 C value = controller(name);
                 if (value == null) return 0;
                 for (String child : references(value)) depth = Math.max(depth, 1 + visit(name(child, false), path));
-                controllers.put(name, value);
+                controllers.put(key, value);
             } else {
                 A value = clip(name);
                 if (value == null) return 0;
-                clips.put(name, value);
+                clips.put(key, value);
             }
-            heights.put(name, depth);
+            heights.put(key, depth);
             return depth;
         } finally {
-            path.remove(name);
+            path.remove(key);
         }
     }
 }

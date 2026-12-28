@@ -31,7 +31,7 @@ public final class EntityVersions {
     }
 
     // Arrays.compare(int[], int[]) is unavailable in TeaVM.
-    private static int compare(int[] left, int[] right) {
+    static int compare(int[] left, int[] right) {
         for (int i = 0; i < Math.min(left.length, right.length); i++) {
             int order = Integer.compare(left[i], right[i]);
             if (order != 0) return order;
@@ -39,13 +39,15 @@ public final class EntityVersions {
         return Integer.compare(left.length, right.length);
     }
 
+    boolean supports(int[] minimum) { return compare(minimum, target) <= 0; }
+
     public <T> T select(Iterable<T> candidates, Function<T, int[]> minimumVersion) {
         T best = null;
         int[] selected = null;
         boolean conflict = false;
         for (var candidate : candidates) {
             var version = minimumVersion.apply(candidate);
-            if (compare(version, target) > 0) continue;
+            if (!supports(version)) continue;
             int order = selected == null ? 1 : compare(version, selected);
             if (order > 0) {
                 best = candidate;

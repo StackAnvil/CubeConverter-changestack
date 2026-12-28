@@ -1,6 +1,7 @@
 package net.pistonmaster.cubeconverter.codec;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.BiFunction;
@@ -55,7 +56,7 @@ public final class Timeline {
                     result.add(decoder.decode(value));
                 }
             }
-            return List.copyOf(result);
+            return Collections.unmodifiableList(result);
         };
     }
 }

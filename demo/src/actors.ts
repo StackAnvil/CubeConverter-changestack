@@ -1,6 +1,7 @@
 import type { Pack } from "./files";
+import { entityMaterials } from "./materials";
 import { Viewer } from "./runtime";
-import { parse } from "jsonc-parser";
+import { parse, type ParseError } from "jsonc-parser";
 import vanillaIndex from "./vanilla.json" with { type: "json" };
 
 const { index, revision } = vanillaIndex;
@@ -46,17 +47,23 @@ export function collect(pack: Pack, doc: Document) {
   if (doc.materials) library.materials.push(doc);
 }
 
+export function resourceKey(id: string) {
+  return id.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
 export function actorFor(pack: Pack, model: number) {
   if (!pack.models[model]) return undefined;
   return pack.library?.actors.find((doc) =>
-    Object.values(description(doc)?.geometry ?? {}).includes(pack.models[model].label),
+    Object.values(description(doc)?.geometry ?? {}).some(
+      (id) => resourceKey(id) === resourceKey(pack.models[model].label),
+    ),
   );
 }
 
 // Only fetch known public dependencies. Never put uploaded identifiers or file paths in URLs.
 const locations = new Map<string, string>();
 for (const [path, ids] of Object.entries(index)) {
-  for (const id of ids) locations.set(id, revision + "/resource_pack/" + path);
+  for (const id of ids) locations.set(resourceKey(id), revision + "/resource_pack/" + path);
 }
 // The 1.8 Biceson sample predates the rename and separate removal of the baby controller.
 for (const key of ["move", "baby"])
@@ -64,20 +71,61 @@ for (const key of ["move", "baby"])
     "controller.animation.polarbear." + key,
     "a3b394c507a6b11a3c6f61552e778ff5c4b89fd2/resource_pack/animation_controllers/polar_bear.animation_controllers.json",
   );
+
+// A successful HTTP response can still be an incomplete document. Validate
+// every indexed reference before sharing the response with other actors.
+const expected = new Map<string, string[]>();
+for (const [id, path] of locations) {
+  const ids = expected.get(path) ?? [];
+  ids.push(id);
+  expected.set(path, ids);
+}
+
+function complete(doc: Document, path: string) {
+  const section = path.split("/")[2] as "animation_controllers" | "animations" | "render_controllers";
+  const values = doc?.[section];
+  if (!values || typeof values !== "object" || Array.isArray(values)) return false;
+  const found = new Set(Object.entries(values)
+    .filter(([, value]) => value && typeof value === "object" && !Array.isArray(value))
+    .map(([id]) => resourceKey(id)));
+  return expected.get(path)?.every((id) => found.has(id));
+}
+
+async function download(url: string, path: string): Promise<Document> {
+  const deadline = performance.now() + 16000;
+  for (const delay of [0, 250, 750]) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) break;
+    try {
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(Math.min(8000, remaining)),
+        cache: delay ? "reload" : "default",
+        referrerPolicy: "no-referrer",
+      });
+      if (response.ok) {
+        const errors: ParseError[] = [];
+        const doc = parse(await response.text(), errors, { allowTrailingComma: true });
+        if (!errors.length && complete(doc, path)) return doc;
+      } else if (response.status < 500 && ![408, 429].includes(response.status)) {
+        break;
+      }
+    } catch {
+      // A connection can fail while reading the body as well as before the headers.
+    }
+  }
+  throw Error("Could not load inherited resource");
+}
+
 const cache = new Map<string, Promise<Document>>();
 function vanilla(path: string) {
   const url = "https://raw.githubusercontent.com/Mojang/bedrock-samples/" + path;
   let request = cache.get(url);
   if (!request) {
-    request = fetch(url, { signal: AbortSignal.timeout(8000), referrerPolicy: "no-referrer" })
-      .then(async (response) => {
-        if (!response.ok) throw Error(response.statusText);
-        return parse(await response.text(), [], { allowTrailingComma: true }) as Document;
-      })
-      .catch(() => {
-        cache.delete(url);
-        return {};
-      });
+    request = download(url, path).catch(() => {
+      cache.delete(url);
+      return {};
+    });
     cache.set(url, request);
   }
   return request;
@@ -108,12 +156,12 @@ export async function resources(pack: Pack, actor: Document, playback: boolean) 
       Object.hasOwn(graph.clips, id)
     )
       continue;
-    const path = locations.get(id);
+    const path = locations.get(resourceKey(id));
     if (path) paths.add(path);
   }
   if (paths.size > 64) throw Error("Too many inherited resource files for this actor.");
   if (paths.size) graph = resolve(await Promise.all([...paths].map(vanilla)));
-  return JSON.stringify({ ...graph, actor, materials });
+  return JSON.stringify({ ...graph, actor, materials: [entityMaterials, ...materials] });
 }
 
 export const flags = {

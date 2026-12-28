@@ -1,13 +1,11 @@
 package net.pistonmaster.cubeconverter.resource;
 
-import net.pistonmaster.cubeconverter.model.element.ItemDisplayTransform;
 import net.pistonmaster.cubeconverter.model.element.Bone;
 import net.pistonmaster.cubeconverter.model.impl.bedrock.BedrockGeometryModel;
 
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 
 /** Parts use the base model's coordinate space and texture atlas. */
 public final class ModelComposition {
@@ -29,7 +27,7 @@ public final class ModelComposition {
         base.bones().forEach(bone -> result.bones().add(bone.clone()));
         base.visibleBounds().entrySet().forEach(entry -> result.visibleBounds().add(entry.getKey(), entry.getValue().deepCopy()));
         base.itemDisplayTransforms().forEach((key, value) ->
-                result.itemDisplayTransforms().put(key, ItemDisplayTransform.parse(value.toBedrock())));
+                result.itemDisplayTransforms().put(key, value.copy()));
         result.textureMeshSprites().putAll(base.textureMeshSprites());
         result.cape(base.cape());
         append(result, part, prefix, parent);
@@ -43,7 +41,12 @@ public final class ModelComposition {
         var names = new HashSet<String>();
         for (var bone : result.bones())
             if (!names.add(bone.getName())) throw new IllegalArgumentException("Duplicate base bone");
-        if (!parent.isEmpty() && !names.contains(parent)) throw new IllegalArgumentException("Missing attachment bone " + parent);
+        if (!parent.isEmpty() && !names.contains(parent)) {
+            String key = BedrockNames.lowercase(parent);
+            var matches = names.stream().filter(name -> BedrockNames.lowercase(name).equals(key)).toList();
+            if (matches.size() != 1) throw new IllegalArgumentException("Missing or ambiguous attachment bone " + parent);
+            parent = matches.get(0);
+        }
         var links = new HashMap<String, String>();
         for (var bone : part.bones()) {
             if (bone.getName().isEmpty() || !names.add(prefix + bone.getName()))
@@ -54,10 +57,10 @@ public final class ModelComposition {
         // and accept a folded reference only if it identifies a single bone.
         var folded = new HashMap<String, String>();
         for (String name : links.keySet())
-            folded.merge(name.toLowerCase(Locale.ROOT), name, (first, second) -> "");
+            folded.merge(BedrockNames.lowercase(name), name, (first, second) -> "");
         links.replaceAll((bone, reference) -> {
             if (reference.isEmpty() || links.containsKey(reference)) return reference;
-            String resolved = folded.get(reference.toLowerCase(Locale.ROOT));
+            String resolved = folded.get(BedrockNames.lowercase(reference));
             if (resolved == null || resolved.isEmpty()) throw new IllegalArgumentException("Invalid parent " + reference);
             return resolved;
         });

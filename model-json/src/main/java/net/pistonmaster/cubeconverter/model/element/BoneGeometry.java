@@ -50,9 +50,21 @@ public final class BoneGeometry {
         return fields.deepCopy();
     }
 
+    // Locator components are indexed individually. Unlike a pivot, a short vector is zero-filled.
+    private static float coordinate(JsonInput in, int index) {
+        if (index >= in.array().size()) return 0;
+        var axis = in.index(index);
+        if (axis.value().isJsonPrimitive() && axis.value().getAsJsonPrimitive().isBoolean())
+            return axis.value().getAsBoolean() ? 1 : 0;
+        return JsonCodecs.FLOAT.decode(axis);
+    }
+
+    private static final JsonDecoder<Vec3> LOCATOR_VECTOR = in ->
+            new Vec3(coordinate(in, 0), coordinate(in, 1), coordinate(in, 2));
     private static final JsonDecoder<Locator> LOCATOR = JsonDecoder.<Locator>of(in ->
-            new Locator(GeometryCodecs.VEC3.decode(in), Vec3.zero(), false)).when(JsonElement::isJsonArray,
-            in -> new Locator(vector(in, "offset"), vector(in, "rotation"), in.flag("ignore_inherited_scale")));
+            new Locator(LOCATOR_VECTOR.decode(in), Vec3.zero(), false)).when(JsonElement::isJsonArray,
+            in -> new Locator(in.getOrCreate("offset", LOCATOR_VECTOR, Vec3::zero),
+                    in.getOrCreate("rotation", LOCATOR_VECTOR, Vec3::zero), in.flag("ignore_inherited_scale")));
 
     private static final JsonDecoder<Supplier<Map<String, Locator>>> LOCATORS = LOCATOR
             .membersWhere(value -> value.isJsonArray() || value.isJsonObject())

@@ -29,6 +29,7 @@ import net.pistonmaster.cubeconverter.molang.runtime.value.ObjectProperty;
 import net.pistonmaster.cubeconverter.molang.runtime.value.Value;
 import net.pistonmaster.cubeconverter.molang.runtime.util.CaseInsensitiveStringHashMap;
 
+import java.util.Collections;
 import java.util.Map;
 
 final class ScopeImpl implements Scope {
@@ -72,7 +73,7 @@ final class ScopeImpl implements Scope {
 
     @Override
     public @NotNull Map<String, ObjectProperty> entries() {
-        return bindings;
+        return Collections.unmodifiableMap(bindings);
     }
 
     static final class BuilderImpl implements Builder {

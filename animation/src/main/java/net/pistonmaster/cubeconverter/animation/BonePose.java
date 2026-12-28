@@ -36,7 +36,7 @@ public final class BonePose {
         return this;
     }
 
-    /** Weight the completed contribution of a nested controller, after its children. */
+    /** Interpolate the transform from an earlier pose. */
     public BonePose weight(BonePose before, float weight) {
         before.position.lerp(position, weight, position);
         before.rotation.lerp(rotation, weight, rotation);

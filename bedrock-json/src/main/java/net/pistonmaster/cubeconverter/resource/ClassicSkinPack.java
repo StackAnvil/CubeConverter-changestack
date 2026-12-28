@@ -4,6 +4,7 @@ import com.google.gson.JsonObject;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -28,13 +29,17 @@ public final class ClassicSkinPack {
         if (!SkinPack.matches(manifest)) throw new IOException("The archive is not a Bedrock skin pack");
         id = manifest.get("header") instanceof JsonObject header && header.has("uuid")
                 ? header.get("uuid").getAsString() : "";
-        String path = "texts/" + locale + ".lang";
-        Map<String, String> translations = files.contains(root + path)
-                ? LanguageFile.parse(bytes(path, metadataLimit)).translations() : Map.of();
+        var translations = new HashMap<>(translations("en_US", metadataLimit));
+        if (!"en_US".equals(locale)) translations.putAll(translations(locale, metadataLimit));
         catalog = SkinPack.read(json("skins.json", metadataLimit), translations);
         geometry = files.contains(root + "geometry.json") ? json("geometry.json", geometryLimit) : null;
         models = geometry == null ? Set.of() : GeometrySource.discover(geometry).stream()
                 .map(GeometrySource::identifier).collect(Collectors.toUnmodifiableSet());
+    }
+
+    private Map<String, String> translations(String locale, int limit) throws IOException {
+        String path = "texts/" + locale + ".lang";
+        return files.contains(root + path) ? LanguageFile.parse(bytes(path, limit)).translations() : Map.of();
     }
 
     private byte[] bytes(String path, int limit) throws IOException {

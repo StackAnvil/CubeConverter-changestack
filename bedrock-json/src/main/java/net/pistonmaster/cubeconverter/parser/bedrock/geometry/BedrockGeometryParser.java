@@ -14,12 +14,15 @@ import net.pistonmaster.cubeconverter.model.element.Cube;
 import net.pistonmaster.cubeconverter.model.element.ItemDisplayTransform;
 import net.pistonmaster.cubeconverter.model.impl.bedrock.BedrockGeometryModel;
 import net.pistonmaster.cubeconverter.resource.BedrockCodecs;
+import net.pistonmaster.cubeconverter.resource.BedrockNames;
 import net.pistonmaster.cubeconverter.resource.PackJson;
 import net.pistonmaster.cubeconverter.util.element.UVMap;
 import net.pistonmaster.cubeconverter.util.element.Vec2;
 import net.pistonmaster.cubeconverter.util.element.Vec3;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -69,9 +72,14 @@ public class BedrockGeometryParser {
         }
     }
 
-    private static final JsonDecoder<Map<String, ItemDisplayTransform>> TRANSFORMS =
-            ItemDisplayTransform.CODEC.membersWhere(JsonElement::isJsonObject)
-                    .when(JsonElement::isJsonObject, in -> Map.of());
+    private static final JsonDecoder<Map<String, ItemDisplayTransform>> TRANSFORMS = in -> {
+        if (!(in.value() instanceof JsonObject values)) return Map.of();
+        var result = new LinkedHashMap<String, ItemDisplayTransform>();
+        for (String key : values.keySet()) {
+            if (values.get(key).isJsonObject()) result.put(key, ItemDisplayTransform.fromBedrock(key, in.field(key)));
+        }
+        return result;
+    };
 
     private static final JsonDecoder<List<BedrockGeometryModel>> MODERN = JsonDecoder.object(in -> {
         var geometry = getGeometry(in, "minecraft:geometry", "texture_width", "texture_height");
@@ -103,12 +111,76 @@ public class BedrockGeometryParser {
             if (description.has(field)) model.visibleBounds().add(field, description.raw(field).deepCopy());
         }
         if (root.has("cape")) model.cape(root.text("cape"));
-        for (var bone : new JsonInput(root.value(), id, root.context()).list("bones", BONE)) {
-            // Legacy pufferfish names its root as its own parent. Modern hierarchies remain strict.
-            if (name.startsWith("geometry.") && bone.getName().equals(bone.getParent())) bone.setParent("");
+        var bones = new LinkedHashMap<String, JsonInput>();
+        var repeated = new HashMap<String, List<JsonObject>>();
+        var input = new JsonInput(root.value(), id, root.context());
+        for (var entry : input.list("bones", in -> in)) {
+            String key = BedrockNames.lowercase(entry.get("name", JsonCodecs.TEXT));
+            if (bones.putIfAbsent(key, entry) != null)
+                repeated.computeIfAbsent(key, ignored -> new ArrayList<>()).add(entry.object());
+        }
+        repeated.forEach((key, more) -> bones.put(key, mergeBone(bones.get(key), more)));
+        for (var entry : bones.entrySet()) {
+            var bone = BONE.decode(entry.getValue());
+            if (!bone.getParent().isEmpty()) {
+                var parent = bones.get(BedrockNames.lowercase(bone.getParent()));
+                if (parent != null) bone.setParent(parent.get("name", JsonCodecs.TEXT));
+            }
+            // Repeated declarations and the legacy pufferfish root can refer to themselves.
+            if (bone.getName().equals(bone.getParent())
+                    && (name.startsWith("geometry.") || repeated.containsKey(entry.getKey())))
+                bone.setParent("");
             model.bones().add(bone);
         }
         return model;
+    }
+
+    private static JsonInput mergeBone(JsonInput first, List<JsonObject> more) {
+        var bone = first.object().deepCopy();
+        // A nonzero update replaces inflation on earlier cubes. The cubes in its own
+        // declaration inherit it only if they lack an explicit value. A later zero
+        // leaves both ranges intact, so apply the last nonzero update just once.
+        var inflation = bone.get("inflate");
+        int earlier = 0;
+        int inherited = cubeCount(bone);
+        for (var next : more) {
+            int before = cubeCount(bone);
+            appendFields(bone, next);
+            if (bone.has("inflate") && bone.get("inflate").getAsFloat() != 0) {
+                inflation = bone.get("inflate");
+                earlier = before;
+                inherited = cubeCount(bone);
+            }
+        }
+        if (inflation != null && inflation.getAsFloat() != 0) {
+            var cubes = bone.getAsJsonArray("cubes");
+            for (int i = 0; i < inherited; i++) {
+                var cube = cubes.get(i).getAsJsonObject();
+                if (i < earlier || !cube.has("inflate")) cube.add("inflate", inflation);
+            }
+        }
+        return first.withValue(bone);
+    }
+
+    private static int cubeCount(JsonObject bone) {
+        return bone.get("cubes") instanceof JsonArray cubes ? cubes.size() : 0;
+    }
+
+    private static void appendFields(JsonObject bone, JsonObject next) {
+        for (var field : next.entrySet()) {
+            String key = field.getKey();
+            var value = field.getValue();
+            if (key.equals("cubes") && bone.get(key) instanceof JsonArray cubes && value instanceof JsonArray more) {
+                cubes.addAll(more.deepCopy());
+            } else if (key.equals("locators") && bone.get(key) instanceof JsonObject locators
+                    && value instanceof JsonObject points) {
+                for (var point : points.entrySet()) {
+                    if (!locators.has(point.getKey())) locators.add(point.getKey(), point.getValue());
+                }
+            } else {
+                bone.add(key, value.deepCopy());
+            }
+        }
     }
 
     private static final JsonDecoder<Bone> BONE = in -> {

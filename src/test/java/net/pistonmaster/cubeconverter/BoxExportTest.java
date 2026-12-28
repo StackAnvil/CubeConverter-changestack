@@ -1,6 +1,7 @@
 package net.pistonmaster.cubeconverter;
 
 import net.pistonmaster.cubeconverter.converter.ItemExportOptions;
+import net.pistonmaster.cubeconverter.model.element.GeometryBounds;
 import net.pistonmaster.cubeconverter.model.impl.bedrock.BedrockGeometryModel;
 import net.pistonmaster.cubeconverter.model.impl.java.JavaItemModel;
 import net.pistonmaster.cubeconverter.util.element.Direction;
@@ -102,5 +103,23 @@ class BoxExportTest {
         var item = model.toJavaItemModel("base", ItemExportOptions.MODERN);
         assertEquals(1, item.toJson().getAsJsonArray("elements").size());
         assertEquals(1, model.toJavaMultiItemModel("base").size());
+    }
+
+    @Test
+    void exportedBoundsApplyTheBoneInflationAndCubeOverrideOnce() {
+        var model = BedrockGeometryModel.fromJson("""
+                {"minecraft:geometry":[{"description":{"texture_width":16,"texture_height":16},
+                  "bones":[{"name":"arm","inflate":0.5,"cubes":[
+                    {"origin":[0,0,0],"size":[2,4,3],"uv":[0,0]},
+                    {"origin":[4,0,0],"size":[2,4,3],"inflate":-0.25,"uv":[0,0]}]}]}]}
+                """).get(0);
+        var item = model.toJavaItemModel("base", ItemExportOptions.MODERN);
+        var parts = model.toJavaMultiItemModel("base");
+        var first = new GeometryBounds(-.5F, -.5F, -.5F, 2.5F, 4.5F, 3.5F);
+        var second = new GeometryBounds(4.25F, .25F, .25F, 5.75F, 3.75F, 2.75F);
+        assertEquals(first.union(second), GeometryBounds.cubes(item.bones()));
+        assertEquals(first, GeometryBounds.cubes(parts.get(0).bones()));
+        assertEquals(second, GeometryBounds.cubes(parts.get(1).bones()));
+        assertEquals(first.union(second), GeometryBounds.cubes(model.bones()));
     }
 }

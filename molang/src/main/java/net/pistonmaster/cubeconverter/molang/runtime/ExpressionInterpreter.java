@@ -26,6 +26,7 @@ package net.pistonmaster.cubeconverter.molang.runtime;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import net.pistonmaster.cubeconverter.molang.MoLangMath;
 import net.pistonmaster.cubeconverter.molang.parser.ast.*;
 import net.pistonmaster.cubeconverter.molang.runtime.value.*;
 
@@ -55,21 +56,15 @@ public final class ExpressionInterpreter<T> implements ExpressionVisitor<Value>,
             },
             arithmetic((a, b) -> a.eval() - b.eval()),
             arithmetic((a, b) -> a.eval() * b.eval()),
-            arithmetic((a, b) -> {
-                // Molang allows division by zero,
-                // which is always equal to 0
-                final float dividend = a.eval();
-                final float divisor = b.eval();
-                if (divisor == 0) return 0;
-                else return dividend / divisor;
-            }),
+            arithmetic((a, b) -> MoLangMath.divide(a.eval(), b.eval())),
             (evaluator, a, b) -> { // arrow
                 final Value val = a.visit(evaluator);
                 if (!(val instanceof JavaValue)) {
                     return NumberValue.zero();
-                } else {
-                    return b.visit(evaluator.createChild(((JavaValue) val).value()));
                 }
+                final JavaValue reference = (JavaValue) val;
+                if (reference.value() == null) return NumberValue.zero();
+                return b.visit(new ExpressionInterpreter<>(reference.value(), evaluator.scope, reference.variables()));
             },
             (evaluator, a, b) -> { // null coalesce
                 // only a missing value falls back, 0 counts as present
@@ -107,16 +102,23 @@ public final class ExpressionInterpreter<T> implements ExpressionVisitor<Value>,
                 return NumberValue.zero();
             },
             equality(true), // eq
-            equality(false) // neq
+            equality(false), // neq
+            arithmetic((a, b) -> MoLangMath.divide(a.eval(), Math.abs(b.eval())))
     );
 
     private final T entity;
     private final Scope scope;
+    private final @Nullable ObjectValue actorVariables;
     private @Nullable Object flag;
     private @Nullable Value returnValue;
 
 
     public ExpressionInterpreter(final @Nullable T entity, final @NotNull Scope scope) {
+        this(entity, scope, null);
+    }
+
+    private ExpressionInterpreter(final @Nullable T entity, final @NotNull Scope scope, final @Nullable ObjectValue actorVariables) {
+        this.actorVariables = actorVariables;
         this.entity = entity;
         this.scope = requireNonNull(scope, "scope");
     }
@@ -135,16 +137,8 @@ public final class ExpressionInterpreter<T> implements ExpressionVisitor<Value>,
         ));
     }
 
-    // two strings compare by their text, like in Bedrock, anything else compares as numbers
     private static Evaluator equality(final boolean equal) {
-        return (evaluator, a, b) -> {
-            final Value left = a.visit(evaluator);
-            final Value right = b.visit(evaluator);
-            final boolean same = left instanceof StringValue leftString && right instanceof StringValue rightString
-                    ? leftString.value().equals(rightString.value())
-                    : left.getAsNumber() == right.getAsNumber();
-            return Value.of(same == equal);
-        };
+        return (evaluator, a, b) -> Value.of(Value.equal(a.visit(evaluator), b.visit(evaluator)) == equal);
     }
 
     private static Evaluator arithmetic(ArithmeticOperator op) {
@@ -181,7 +175,7 @@ public final class ExpressionInterpreter<T> implements ExpressionVisitor<Value>,
     public @NotNull ExpressionInterpreter<T> createChild() {
         // Note that it will have its own returnValue, but same bindings
         // (Should we create new bindings?)
-        return new ExpressionInterpreter<>(this.entity, this.scope);
+        return new ExpressionInterpreter<>(this.entity, this.scope, this.actorVariables);
     }
 
     public @NotNull Scope bindings() {
@@ -198,13 +192,7 @@ public final class ExpressionInterpreter<T> implements ExpressionVisitor<Value>,
     public @NotNull Value visitArrayAccess(final @NotNull ArrayAccessExpression expression) {
         final Value array = expression.array().visit(this);
         final Value index = expression.index().visit(this);
-        if (!(array instanceof ArrayValue)) {
-            return Value.nil();
-        } else {
-            final Value[] values = ((ArrayValue) array).values();
-            final int validIndex = Math.max(0, (int) index.getAsNumber()) % values.length;
-            return values[validIndex];
-        }
+        return array instanceof ArrayValue values ? values.get(index) : Value.nil();
     }
 
     @Override
@@ -332,7 +320,14 @@ public final class ExpressionInterpreter<T> implements ExpressionVisitor<Value>,
 
     @Override
     public @NotNull Value visitIdentifier(final @NotNull IdentifierExpression expression) {
-        return scope.get(expression.name());
+        final String name = expression.name();
+        if (this.actorVariables != null) {
+            if (name.equalsIgnoreCase("v") || name.equalsIgnoreCase("variable")) return this.actorVariables;
+            if (this.entity instanceof Scope target && (name.equalsIgnoreCase("q") || name.equalsIgnoreCase("query"))) {
+                return target.get(name);
+            }
+        }
+        return this.scope.get(name);
     }
 
     // the value of the expression, or null when it names a variable or property that doesn't exist

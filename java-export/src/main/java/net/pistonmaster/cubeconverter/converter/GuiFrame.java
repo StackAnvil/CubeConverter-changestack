@@ -39,13 +39,20 @@ final class GuiFrame {
         max.max(high);
     }
 
+    private double extent() {
+        return Math.max(max.x - min.x, max.y - min.y);
+    }
+
+    boolean hasExtent() {
+        return extent() > 0 && Double.isFinite(extent());
+    }
+
     ItemDisplayTransform fit(ItemDisplayTransform gui, float modelScale) {
-        double extent = Math.max(max.x - min.x, max.y - min.y);
-        if (!(extent > 0) || !Double.isFinite(extent)) return gui;
+        if (!hasExtent()) return gui;
         // Java scales around the center of the 16-unit square. Centering absorbs constant pivot offsets.
         var s = gui.scale();
         double largest = Math.max(Math.abs(s.getX()), Math.max(Math.abs(s.getY()), Math.abs(s.getZ())));
-        double factor = Math.min(16 / (extent * modelScale), 4 / largest);
+        double factor = Math.min(16 / (extent() * modelScale), 4 / largest);
         var scale = new Vec3((float) (s.getX() * factor), (float) (s.getY() * factor), (float) (s.getZ() * factor));
         var center = min.add(max, new Vector3d()).mul(0.5 * modelScale);
         var origin = view.transformPosition(new Vector3d(0, 8, 0));

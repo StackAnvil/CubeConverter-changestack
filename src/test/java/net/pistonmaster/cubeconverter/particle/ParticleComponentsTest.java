@@ -5,6 +5,7 @@ import com.google.gson.JsonParser;
 import net.pistonmaster.cubeconverter.animation.Expression;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -12,6 +13,145 @@ import static org.junit.jupiter.api.Assertions.*;
 class ParticleComponentsTest {
     private static JsonObject json(String value) {
         return JsonParser.parseString(value).getAsJsonObject();
+    }
+
+    private static ParticleBillboard billboard(String version, String settings) {
+        var document = json("""
+                {"format_version":"%s","particle_effect":{"description":{"identifier":"demo:smoke"},
+                  "components":{"minecraft:particle_appearance_billboard":%s}}}
+                """.formatted(version, settings));
+        return ParticleDefinition.DECODER.decode(document).parsedComponents().billboard();
+    }
+
+    @Test void legacyBillboardsIgnoreMisspelledDimensionsAndRetainTheCanonicalOnes() {
+        String settings = """
+                {"size":[1,1],"uv":{"texturewidth":8,"textureheight":16,"texture_height":4}}
+                """;
+        var legacy = billboard("1.20.79", settings);
+        assertEquals(1, legacy.width());
+        assertEquals(4, legacy.height());
+        assertTrue(legacy.diagnostics().stream().anyMatch(text -> text.contains("texture_width")));
+        assertTrue(legacy.diagnostics().stream().anyMatch(text -> text.contains("texture_height")));
+        assertThrows(IllegalArgumentException.class, () -> billboard("1.20.80", settings));
+    }
+
+    @Test void legacyBillboardsRecoverTheRemainingUvFieldsWhenOneIsMalformed() {
+        for (String value : List.of("[]", "null")) {
+            String settings = "{\"size\":[1,1],\"uv\":" + value + "}";
+            var defaults = billboard("1.10.0", settings);
+            assertNull(defaults.uv());
+            assertEquals(1, defaults.width());
+            assertThrows(IllegalArgumentException.class, () -> billboard("1.26.70", settings));
+        }
+        String settings = """
+                {"size":[1,1],"uv":{"uv":[3],"uv_size":[4,8],"texture_width":16}}
+                """;
+        var legacy = billboard("1.10.0", settings);
+        assertNull(legacy.uv());
+        assertEquals(List.of(new Expression.Constant(4), new Expression.Constant(8)), legacy.uvSize());
+        assertEquals(16, legacy.width());
+        assertThrows(IllegalArgumentException.class, () -> billboard("1.26.70", settings));
+    }
+
+    @Test void typedBillboardsPreserveSignedDimensionsAndRejectFractionalOnes() {
+        String settings = """
+                {"size":[1,1],"uv":{"texture_width":-16,"texture_height":0}}
+                """;
+        var legacy = billboard("1.20.79", settings);
+        var typed = billboard("1.20.80", settings);
+        assertEquals(1, legacy.width());
+        assertEquals(1, legacy.height());
+        assertEquals(-16, typed.width());
+        assertEquals(0, typed.height());
+        assertThrows(IllegalArgumentException.class, () -> billboard("1.26.70", """
+                {"size":[1,1],"uv":{"texture_width":2.5}}
+                """));
+    }
+
+    @Test void typedCustomDirectionsWithoutVectorsKeepTheirUvs() {
+        String settings = """
+                {"size":[1,1],"direction":{"mode":"custom"},"uv":{"texture_width":16,"uv":[2,1]}}
+                """;
+        var legacy = billboard("1.20.79", settings);
+        assertFalse(legacy.direction().readUv());
+        assertNull(legacy.uv());
+        var typed = billboard("1.20.80", settings);
+        assertTrue(typed.direction().readUv());
+        assertEquals(16, typed.width());
+        assertEquals(List.of(new Expression.Constant(2), new Expression.Constant(1)), typed.uv());
+    }
+
+    @Test void typedDirectionsRejectInvalidModesAndVectorsEvenWhenTheVectorIsInactive() {
+        for (String direction : List.of("{}", "null", """
+                {"mode":"custom_direction","custom_direction":[0,1,0]}
+                """, """
+                {"mode":"derive_from_velocity","custom_direction":[0,1]}
+                """, """
+                {"mode":"custom","custom_direction":[1,true,1]}
+                """, """
+                {"mode":"derive_from_velocity","min_speed_threshold":"1"}
+                """)) {
+            String settings = "{\"size\":[1,1],\"direction\":" + direction + "}";
+            assertThrows(IllegalArgumentException.class, () -> billboard("1.26.70", settings), direction);
+        }
+    }
+
+    @Test void typedFlipbooksRequireABaseAndFrameCountButAllowDefaultSizeAndStep() {
+        String settings = """
+                {"size":[1,1],"uv":{"flipbook":{"base_UV":[2,1],"max_frame":"v.frames"}}}
+                """;
+        var animation = billboard("1.20.80", settings).flipbook();
+        assertEquals("v.frames", animation.maxFrame().script());
+        assertEquals(List.of(1F, 1F), animation.size());
+        assertEquals(List.of(0F, 0F), animation.step());
+        for (String data : List.of("{\"base_UV\":[1,1]}", "{\"max_frame\":1}",
+                "{\"base_UV\":[1,1],\"max_frame\":1,\"loop\":1}",
+                "{\"base_UV\":[1,1],\"max_frame\":1,\"size_UV\":[1]}")) {
+            String raw = "{\"size\":[1,1],\"uv\":{\"flipbook\":" + data + "}}";
+            assertNotNull(billboard("1.10.0", raw).flipbook());
+            assertThrows(IllegalArgumentException.class, () -> billboard("1.20.80", raw), data);
+        }
+    }
+
+    @Test void typedDirectionEnumsAcceptMixedCaseAndPreserveScriptVersions() {
+        var direction = billboard("1.20.80", """
+                {"size":[1,1],"direction":{"mode":"CuStOm",
+                 "custom_direction":[0,{"expression":"v.axis","version":2},1]}}
+                """).direction();
+        assertTrue(direction.custom());
+        assertEquals(new ParticleBillboard.Operand(0, "v.axis", 2), direction.vector().get(1));
+    }
+
+    @Test void malformedLegacySizeAndFacingStillAllowTheBillboardToRender() {
+        String settings = """
+                {"size":[1],"facing_camera_mode":{},"uv":{"texture_width":8}}
+                """;
+        var legacy = billboard("1.20.79", settings);
+        assertNull(legacy.size());
+        assertNull(legacy.facing());
+        assertEquals(8, legacy.width());
+        assertThrows(IllegalArgumentException.class, () -> billboard("1.20.80", settings));
+    }
+
+    @Test void onlyTypedEffectsUseVersionedFlipbookOperands() {
+        String settings = """
+                {"size":[1,1],"uv":{"flipbook":{
+                 "base_UV":[{"expression":"10","version":1},2],"max_frame":2}}}
+                """;
+        var legacy = billboard("1.20.79", settings).flipbook();
+        assertEquals(List.of(new ParticleBillboard.Operand(0, null), new ParticleBillboard.Operand(2, null)), legacy.base());
+        var typed = billboard("1.20.80", settings).flipbook();
+        assertEquals(new ParticleBillboard.Operand(0, "10", 1), typed.base().get(0));
+    }
+
+    @Test void typedEffectsValidateStaticUvsBeforeChoosingTheFlipbook() {
+        String settings = """
+                {"size":[1,1],"uv":{"uv":[0],"flipbook":{"base_UV":[10,1],"max_frame":2}}}
+                """;
+        var legacy = billboard("1.20.79", settings);
+        assertNull(legacy.uv());
+        assertEquals(10, legacy.flipbook().base().get(0).number());
+        assertThrows(IllegalArgumentException.class, () -> billboard("1.20.80", settings));
     }
 
     @Test void invalidFlipbooksStillMaskOrdinaryUvsAndOnlyActiveDirectionsAreDecoded() {
@@ -77,6 +217,60 @@ class ParticleComponentsTest {
         assertEquals(List.of("second"), events.timeline().get(2).names());
     }
 
+    @Test void keepsEmitterEventsSeparateFromParticleEvents() {
+        var components = new ParticleComponents(json("""
+                {"minecraft:emitter_lifetime_events":{"creation_event":["start","pulse"],"expiration_event":"end",
+                    "timeline":{"10":"last","2":["early","next"],"2.0":"duplicate"}},
+                 "minecraft:particle_lifetime_events":{"creation_event":"spawn","expiration_event":["fade","smoke"]}}
+                """));
+        var emitter = components.emitterEvents().lifetime();
+        assertEquals(List.of("start", "pulse"), emitter.creation());
+        assertEquals(List.of("end"), emitter.expiration());
+        assertEquals(List.of(new ParticleEvents.Timed("2", 2, List.of("early", "next")),
+                new ParticleEvents.Timed("10", 10, List.of("last"))), emitter.timeline());
+        assertEquals(List.of("spawn"), components.particleEvents().creation());
+        assertEquals(List.of("fade", "smoke"), components.particleEvents().expiration());
+    }
+
+    @Test void fixedDistancesExcludeTheUpperBoundaryAndIntervalsIncludeIt() {
+        var emitter = new ParticleComponents(json("""
+                {"minecraft:emitter_lifetime_events":{
+                  "travel_distance_events":{"2":"at_two","1.5":["first","second"],"0":"start"},
+                  "looping_travel_distance_events":[{"distance":0.25,"effects":["pulse","spark"]},
+                                                     {"distance":2,"effects":"repeat"}]}}
+                """)).emitterEvents();
+        var fired = new ArrayList<String>();
+        emitter.travel(0, 2, false, fired::addAll);
+        assertEquals(List.of("start", "first", "second", "pulse", "spark", "repeat"), fired);
+        fired.clear();
+        emitter.travel(2, 2, false, fired::addAll);
+        emitter.travel(2, 2.1F, false, fired::addAll);
+        emitter.travel(2.1F, 5, true, fired::addAll);
+        assertEquals(List.of("at_two"), fired);
+    }
+
+    @Test void travelKeysUseNumericPrefixesAndTheFirstSpellingForEqualDistances() {
+        var emitter = new ParticleComponents(json("""
+                {"minecraft:emitter_lifetime_events":{"travel_distance_events":{
+                  "10":"last","2.00":"duplicate","2":"second","1.2e-1blocks":"early","invalid":"start"}}}
+                """)).emitterEvents();
+        var fired = new ArrayList<String>();
+        emitter.travel(0, 11, false, fired::addAll);
+        assertEquals(List.of("start", "early", "second", "last"), fired);
+    }
+
+    @Test void invalidEmitterTriggersReportTheComponentAndEntry() {
+        var malformed = new ParticleComponents(json("""
+                {"minecraft:emitter_lifetime_events":{"looping_travel_distance_events":[
+                  {"distance":1,"effects":"one"},{"distance":"two","effects":"two"}]}}
+                """));
+        var error = assertThrows(IllegalArgumentException.class, malformed::emitterEvents);
+        assertTrue(error.getMessage().contains("minecraft:emitter_lifetime_events.looping_travel_distance_events[1].distance"));
+        assertThrows(IllegalArgumentException.class, () -> new ParticleComponents(json("""
+                {"minecraft:emitter_lifetime_events":{"travel_distance_events":{"NaN":"invalid"}}}
+                """)).emitterEvents());
+    }
+
     @Test void durationAndExpressionCoexistButTwoDurationsConflict() {
         var data = JsonParser.parseString("""
                 {"minecraft:emitter_lifetime_once":{"active_time":3},
@@ -103,5 +297,17 @@ class ParticleComponentsTest {
         assertEquals("v.y=2;", leaf.expression().getAsString());
         assertEquals("pop", leaf.sound());
         assertEquals("start", leaf.log());
+    }
+
+    @Test void hexParticleTintsUseTheAuthoredHighByteWhileRgbArraysDefaultToOpaque() {
+        var tint = ParticleComponents.Tint.read(json("""
+                {"gradient":["#4080c0","#ff4080c0",[0.25,0.5,0.75],"#804080c0"],"interpolant":"v.age"}
+                """));
+        var shortHex = tint.stops().get(0).color();
+        assertEquals(tint.stops().get(1).color().subList(0, 3), shortHex.subList(0, 3));
+        assertEquals(new Expression.Constant(0), shortHex.get(3));
+        assertEquals(new Expression.Constant(1), tint.stops().get(1).color().get(3));
+        assertEquals(new Expression.Constant(1), tint.stops().get(2).color().get(3));
+        assertEquals(new Expression.Constant(128 / 255F), tint.stops().get(3).color().get(3));
     }
 }

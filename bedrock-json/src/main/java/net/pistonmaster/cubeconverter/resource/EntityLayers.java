@@ -19,13 +19,40 @@ package net.pistonmaster.cubeconverter.resource;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import net.pistonmaster.cubeconverter.codec.MergeSchema;
 
-/** Select the highest compatible definition within each pack, then inherit across packs. */
+import java.util.List;
+
+/** Select compatible client entity versions and combine matching definitions in pack order. */
 public final class EntityLayers {
+    /** Scan bottom to top. Only compatible packs can set the entity version for this stack. */
+    static final class PackVersions {
+        private final int[] client;
+        private int[] target;
+
+        PackVersions(int[] client) {
+            this.client = client;
+            target = client;
+        }
+
+        boolean include(PackFiles<byte[]> files) {
+            var manifest = PackManifestReader.manifest(files);
+            String minimum = manifest == null ? null : manifest.minimumEngineVersion();
+            if (minimum == null) return true;
+            var version = engineVersion(new JsonPrimitive(minimum));
+            if (EntityVersions.compare(version, client) > 0) return false;
+            target = version;
+            return true;
+        }
+
+        int[] target() { return target; }
+    }
+
     private static final String LEGACY_ROOTS = "animation_controllers";
     private static final MergeSchema<JsonObject> DESCRIPTION = MergeSchema.recursive(EntityLayers::replaceAnimationRoots);
     private final EntityVersions versions;
+    private SemanticVersion selected;
     private JsonObject resolved;
 
     public EntityLayers(int[] target) {
@@ -41,7 +68,35 @@ public final class EntityLayers {
         return engineVersion(candidate.getAsJsonObject("description").get("min_engine_version"));
     }
 
-    void addSelected(JsonObject best) {
+    // Only versioned client entity files use semantic version precedence.
+    record Definition(JsonObject actor, SemanticVersion minimum) {
+        String identifier() { return actor.getAsJsonObject("description").get("identifier").getAsString(); }
+    }
+
+    /** Unversioned fragments are partial descriptions supplied by hosts. */
+    Definition addPack(List<Definition> pack) {
+        if (pack.stream().allMatch(definition -> definition.minimum == null)) {
+            var best = versions.select(pack, definition -> minimumVersion(definition.actor));
+            if (best != null) addSelected(best.actor);
+            return best;
+        }
+
+        Definition winner = null;
+        for (var definition : pack) {
+            var version = definition.minimum == null ? SemanticVersion.BASE : definition.minimum;
+            var number = version.number();
+            if (!versions.supports(new int[]{number.major(), number.minor(), number.patch()})) continue;
+            int order = selected == null ? 1 : version.compareTo(selected);
+            if (order < 0) continue;
+            if (order > 0) resolved = null;
+            selected = version;
+            addSelected(definition.actor);
+            winner = definition;
+        }
+        return winner;
+    }
+
+    private void addSelected(JsonObject best) {
         var lower = resolved == null ? null : resolved.getAsJsonObject("description");
         var description = mergeDescriptions(lower, best.getAsJsonObject("description"));
         resolved = best.deepCopy();
@@ -59,7 +114,17 @@ public final class EntityLayers {
     }
 
     public static JsonObject mergeDescriptions(final JsonObject lower, final JsonObject higher) {
-        return DESCRIPTION.merge(lower, higher);
+        var merged = DESCRIPTION.merge(lower, higher);
+        if (lower == null) return merged;
+        // A later pack wins even when its alias sorts before the inherited spelling.
+        for (String section : List.of("animations", "textures", "materials", "geometry")) {
+            if (higher.get(section) instanceof JsonObject overrides && lower.has(section)) {
+                var names = BedrockNames.dictionaryKeys(overrides.keySet());
+                merged.getAsJsonObject(section).keySet().removeIf(key ->
+                        !overrides.has(key) && names.containsKey(BedrockNames.lowercase(key)));
+            }
+        }
+        return merged;
     }
 
     private static void replaceAnimationRoots(JsonObject merged, JsonObject higher) {

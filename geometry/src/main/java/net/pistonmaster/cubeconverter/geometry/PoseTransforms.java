@@ -12,7 +12,12 @@ public final class PoseTransforms {
                                    float sx, float sy, float sz, boolean entityRelative) {
         parent.translate(x, y, z);
         if (entityRelative) parent.translation(parent.m30(), parent.m31(), parent.m32());
-        return parent.rotateZYX(rz, ry, rx).scale(sx, sy, sz);
+        // Reconstructing cosine from a rounded sine collapses nearby rotations to one quarter turn.
+        float cx = (float) Math.cos(rx), cy = (float) Math.cos(ry), cz = (float) Math.cos(rz);
+        float ax = (float) Math.sin(rx), ay = (float) Math.sin(ry), az = (float) Math.sin(rz);
+        return parent.mul3x3(cz * cy, az * cy, -ay,
+                cz * ay * ax - az * cx, az * ay * ax + cz * cx, cy * ax,
+                cz * ay * cx + az * ax, az * ay * cx - cz * ax, cy * cx).scale(sx, sy, sz);
     }
 
     /** Pivot-relative attachment in Y-down renderer coordinates. Returns null for a collapsed scale-free axis. */

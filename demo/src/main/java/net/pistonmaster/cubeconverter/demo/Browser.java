@@ -2,6 +2,7 @@ package net.pistonmaster.cubeconverter.demo;
 
 import net.pistonmaster.cubeconverter.data.bedrock.controller.RenderEvaluation;
 import net.pistonmaster.cubeconverter.resource.TgaTexture;
+import org.teavm.jso.JSBody;
 import org.teavm.jso.JSExportClasses;
 import org.teavm.jso.typedarrays.Int32Array;
 import org.teavm.jso.JSObject;
@@ -22,6 +23,9 @@ import java.util.function.Function;
 public final class Browser {
     private Browser() {}
 
+    @JSBody(params = "value", script = "return Math.fround(value);")
+    static native float roundFloat(float value);
+
     private static <T> JSObject dictionary(Map<String, T> values, Function<T, JSObject> convert) {
         JSMapLike<JSObject> result = JSObjects.createWithoutProto();
         values.forEach((key, value) -> result.set(key, convert.apply(value)));
@@ -38,6 +42,7 @@ public final class Browser {
         JSMapLike<JSObject> result = JSObjects.createWithoutProto();
         result.set("width", JSNumber.valueOf(image.width()));
         result.set("height", JSNumber.valueOf(image.height()));
+        result.set("channels", JSNumber.valueOf(image.channels()));
         result.set("argb", Int32Array.fromJavaArray(image.argb()));
         return result;
     }
@@ -55,6 +60,7 @@ public final class Browser {
         result.set("state", JSString.valueOf(frame.state()));
         result.set("finished", JSBoolean.valueOf(frame.finished()));
         result.set("hideItem", JSBoolean.valueOf(frame.hideItem()));
+        result.set("heldItemScale", JSNumber.valueOf(frame.heldItemScale()));
         result.set("hurt", JSBoolean.valueOf(frame.hurt()));
         result.set("onFire", JSBoolean.valueOf(frame.onFire()));
         if (frame.item() != null) result.set("item", JSString.valueOf(frame.item()));

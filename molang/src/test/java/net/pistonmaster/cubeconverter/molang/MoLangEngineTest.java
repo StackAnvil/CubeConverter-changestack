@@ -25,6 +25,7 @@ import net.pistonmaster.cubeconverter.molang.parser.ast.FloatExpression;
 import com.google.gson.JsonParser;
 import net.pistonmaster.cubeconverter.molang.runtime.Scope;
 import net.pistonmaster.cubeconverter.molang.runtime.value.MutableObjectBinding;
+import net.pistonmaster.cubeconverter.molang.runtime.value.ObjectValue;
 import net.pistonmaster.cubeconverter.molang.runtime.value.Function;
 import net.pistonmaster.cubeconverter.molang.runtime.value.Value;
 
@@ -370,6 +371,65 @@ class MoLangEngineTest {
     }
 
     @Test
+    void memberAccessRequiresANameAndQueryResultsCanBeStoredFirst() throws Exception {
+        for (String invalid : List.of("q.bone_origin('arm').x", "(q.bone_origin('arm')).x",
+                "(v.origin).x", "(v.a ? v.left : v.right).x", "math.abs(1).x")) {
+            assertThrows(ParseException.class, () -> MoLangParser.parse(invalid), invalid);
+        }
+        final Scope scope = scope();
+        final var query = new MutableObjectBinding();
+        final var origin = new MutableObjectBinding();
+        origin.set("x", Value.of(3));
+        query.set("bone_origin", (Function<Object>) (ctx, args) -> origin);
+        scope.set("q", query);
+        assertEquals(3F, MoLangEngine.eval(scope, "t.origin=q.bone_origin('arm');return t.origin.x;").getAsNumber());
+    }
+
+    @Test
+    void createsNestedFieldsAndCopiesTheEntireValueOnAssignment() throws Exception {
+        final var script = MoLangEngine.parse("v.origin=8; v.origin.X=3; v.origin.child.y=2; "
+                + "v.copy.old=9; v.copy=variable.origin; v.copy.x=4; v.copy.child.y=5; "
+                + "v.origin=6; v.origin.child=7; "
+                + "return v.origin.x==3 && v.origin.child.y==2 && v.origin==6 && v.origin.child==7 "
+                + "&& v.copy==8 && v.copy.X==4 && v.copy.child.y==5 && (v.copy.old??1)==1;");
+        assertEquals(1, MoLangEngine.eval(scope(), script).getAsNumber());
+        assertEquals(1, MoLangEngine.eval(scope(), new ArrayList<>(script)).getAsNumber());
+    }
+
+    @Test
+    void copiesTemporarySubtreesAndKeepsMissingReadsDistinctFromEmptyParents() throws Exception {
+        final var group = MoLangEngine.createEvaluation(scope());
+        group.eval("temp.Location.Vector.X=3; t.location.vector.y=2; v.saved=t.location.vector;");
+        group.eval("t.location.vector.x=5; v.saved.parent=v.saved; v.saved.x=8;");
+        assertEquals(3, group.eval("v.saved.parent.x").getAsNumber());
+        assertEquals(2, group.eval("v.saved.y").getAsNumber());
+        assertEquals(5, group.eval("t.LOCATION.vector.x").getAsNumber());
+        assertEquals(0, group.eval("v.saved??9").getAsNumber());
+        assertEquals(0, group.eval("v.saved?1:0").getAsNumber());
+        assertEquals(9, group.eval("v.saved.absent.x??9").getAsNumber());
+        group.eval("v.untouched.x=t.missing; v.untouched=7;");
+        assertEquals(9, group.eval("v.untouched??9").getAsNumber());
+        group.eval("v.source='test'; v.source.id=5; v.saved=v.source;");
+        assertEquals("test", group.eval("v.saved").getAsString());
+        assertEquals(5, group.eval("v.saved.id").getAsNumber());
+        assertEquals(9, group.eval("v.saved.x??9").getAsNumber());
+    }
+
+    @Test
+    void writesThroughBoundObjectsAndRespectsTheirWriteProtection() throws Exception {
+        final Scope scope = scope();
+        final MutableObjectBinding host = new MutableObjectBinding();
+        ((ObjectValue) scope.get("v")).set("host", host);
+        MoLangEngine.eval(scope, "v.host.x=3; v.host.child.y=4;");
+        assertEquals(3, host.get("x").getAsNumber());
+        assertEquals(4, MoLangEngine.eval(scope, "v.host.child.y").getAsNumber());
+        host.block();
+        MoLangEngine.eval(scope, "v.host.x=5; v.host.child.y=6;");
+        assertEquals(3, host.get("x").getAsNumber());
+        assertEquals(4, MoLangEngine.eval(scope, "v.host.child.y").getAsNumber());
+    }
+
+    @Test
     void abortsUnsetTemporaryReadsWithoutUndoingEarlierWrites() throws Exception {
         final var group = MoLangEngine.createEvaluation(scope());
         assertEquals(0, group.eval("t.a=2;t.b=t.missing+1;t.a=9;return t.a;").getAsNumber());
@@ -547,6 +607,77 @@ class MoLangEngineTest {
     }
 
     @Test
+    void treatsDivisorsSmallerThanFloatEpsilonAsZero() throws Exception {
+        final Scope scope = Scope.standard();
+        assertEquals(0F, MoLangEngine.eval(scope, "1 / (1 / 8388609)").getAsNumber());
+        assertEquals(8388608F, MoLangEngine.eval(scope, "1 / (1 / 8388608)").getAsNumber());
+        assertEquals(0F, MoLangEngine.eval(scope, "v.d = -0.0000001; return 1 / v.d;").getAsNumber());
+    }
+
+    @Test
+    void divisionBindsMoreTightlyThanMultiplicationWithLiteralAndRuntimeOperands() throws Exception {
+        final Scope scope = Scope.standard();
+        MoLangEngine.eval(scope, "v.three=3; v.one=1; v.seven=7;");
+        for (final var rules : MoLangParser.Rules.values()) {
+            final var engine = new MoLangEngine.CompiledExpressions(rules);
+            assertEquals(3F * (1F / 7F), engine.eval(scope, "3 * 1 / 7").getAsNumber());
+            assertEquals(3F * (1F / 7F), engine.eval(scope, "v.three * v.one / v.seven").getAsNumber());
+            assertEquals(3F / 7F, engine.eval(scope, "(v.three * v.one) / v.seven").getAsNumber());
+            assertEquals(0.25F, engine.eval(scope, "1 / 2 / 2").getAsNumber());
+        }
+    }
+
+    @Test
+    void onlyLegacyDynamicDivisorsLoseTheirSign() throws Exception {
+        final Scope scope = Scope.standard();
+        final var legacy = new MoLangEngine.CompiledExpressions(MoLangParser.Rules.forPack("1.19.59"));
+        final var modern = new MoLangEngine.CompiledExpressions(MoLangParser.Rules.forPack("1.19.60"));
+        legacy.runPreAnimation(scope, List.of("v.d = -2;", "v.x = 8 / v.d;"));
+        assertEquals(4F, modern.eval(scope, "v.x").getAsNumber());
+        assertEquals(-4F, modern.eval(scope, "8 / v.d").getAsNumber());
+        assertEquals(-2F, legacy.eval(scope, "-8 / (v.d * 2)").getAsNumber());
+        assertEquals(1F, legacy.eval(scope, "v.d / -2").getAsNumber());
+        assertEquals(-4F, legacy.eval(scope, "8 / math.min(-2, -1)").getAsNumber());
+        assertEquals(1F, legacy.eval(scope, "0 && 1 || 1").getAsNumber());
+    }
+
+    @Test
+    void olderPacksUseTheControllerFormatForVersionedOperators() throws Exception {
+        final Scope scope = Scope.standard();
+        final var older = new MoLangEngine.CompiledExpressions(MoLangParser.Rules.forAnimationController("1.20.49", "1.18.10"));
+        final var newer = new MoLangEngine.CompiledExpressions(MoLangParser.Rules.forAnimationController("1.20.50", "1.18.10"));
+        assertEquals(2F, older.eval(scope, "1 ? 2 : 3 ? 4 : 5").getAsNumber());
+        assertEquals(0F, older.eval(scope, "0 && 1 || 1").getAsNumber());
+        assertEquals(1F, newer.eval(scope, "0 && 1 || 1").getAsNumber());
+        assertEquals(4F, older.eval(scope, "v.d = -2; return 8 / v.d;").getAsNumber());
+        assertEquals(-4F, newer.eval(scope, "8 / v.d").getAsNumber());
+    }
+
+    @Test
+    void readsEightFractionDigitsBeforeApplyingTheExponent() throws Exception {
+        final Scope scope = scope();
+        assertEquals(0F, MoLangEngine.eval(scope, "0.000000001").getAsNumber());
+        assertEquals(1F, MoLangEngine.eval(scope, "0.000000019999e+8").getAsNumber());
+        assertEquals(5F, MoLangEngine.eval(scope, ".5e1").getAsNumber());
+        assertEquals(1F, MoLangEngine.eval(scope, "1.23456789 == 1 + 23456789 / 100000000").getAsNumber());
+        assertEquals(1F, MoLangEngine.eval(scope, "4294967297").getAsNumber());
+    }
+
+    @Test
+    void resolvesLegacyComparisonChainsBeforeThePrecedenceChange() throws Exception {
+        final Scope scope = scope();
+        final var old = new MoLangEngine.CompiledExpressions(MoLangParser.Rules.forPack("1.18.10"));
+        final var current = new MoLangEngine.CompiledExpressions(MoLangParser.Rules.forPack("1.18.20"));
+        assertEquals(1F, old.eval(scope, "1 < 2 == 1").getAsNumber());
+        assertEquals(1F, old.eval(scope, "2 != 1 == 0").getAsNumber());
+        assertEquals(0F, old.eval(scope, "0 >= 0 < 2").getAsNumber());
+        assertEquals(0F, old.eval(scope, "1 > 0 >= 0").getAsNumber());
+        assertEquals(1F, old.eval(scope, "0 <= 0 > 2").getAsNumber());
+        assertEquals(0F, current.eval(scope, "2 != 1 == 0").getAsNumber());
+        assertEquals(1F, current.eval(scope, "0 >= 0 < 2").getAsNumber());
+    }
+
+    @Test
     void roundsEachArithmeticOperationAndAssignedValueToFloat() throws Exception {
         final Scope scope = scope();
         assertEquals(0F, MoLangEngine.eval(scope, "16777216 + 1 - 16777216").getAsNumber());
@@ -557,6 +688,63 @@ class MoLangEngineTest {
         MoLangEngine.bindPropertyQueries(queries, Map.of("example:amount", 16777217));
         scope.set("q", queries);
         assertEquals(0F, MoLangEngine.eval(scope, "q.property('example:amount') - 16777216").getAsNumber());
+    }
+
+    @Test
+    void rejectsNonNumericOperandsWithoutRestrictingDynamicValues() throws Exception {
+        for (String invalid : List.of("'abc'+1", "1-'abc'", "2*'abc'", "'abc'/2", "!'abc'", "-('abc')",
+                "1 && 'abc'", "'abc' || 1", "v.x <= 'abc'", "math.min(1,'abc')",
+                "q.bone_origin('fixed') + 1", "math.abs(QUERY.BONE_ROTATION('fixed'))",
+                "q.get_name < 1", "!q.equipped_item_is_attachable(0)", "!q.spellcolor", "1 + q.bone_orientation_trs('a')")) {
+            assertThrows(ParseException.class, () -> MoLangEngine.parse(invalid), invalid);
+        }
+        for (String valid : List.of("v.name='abc'; return v.name + 1;", "'abc'=='x'", "'abc' != 0",
+                "q.get_name?1:0", "('abc'??'x')+1", "(q.is_alive?'a':'b')+1", "q.property('a')+1",
+                "v.p=q.bone_origin('x'); return v.p.x+1;", "math.abs(q.get_locator_offset('arm', 0))")) {
+            assertDoesNotThrow(() -> MoLangEngine.parse(valid), valid);
+        }
+    }
+
+    @Test
+    void selectsStringOperandChecksAtTheControllerVersionBoundary() {
+        var before = MoLangParser.Rules.forPack("1.17.30");
+        var after = MoLangParser.Rules.forPack("1.17.40");
+        assertDoesNotThrow(() -> MoLangParser.parseSyntax("'abc' / 'abc'", before));
+        assertThrows(ParseException.class, () -> MoLangParser.parseSyntax("'abc' / 'abc'", after));
+        assertThrows(ParseException.class, () -> MoLangParser.parseSyntax("q.get_name + 1", before));
+        assertDoesNotThrow(() -> MoLangParser.parseSyntax("math.abs('a')",
+                MoLangParser.Rules.forAnimationController("1.20.40", "1.17.30")));
+        assertThrows(ParseException.class, () -> MoLangParser.parseSyntax("math.abs('a')",
+                MoLangParser.Rules.forAnimationController("1.20.50", "1.17.30")));
+    }
+
+    @Test
+    void olderGroupsKeepOnlyTheirFirstExpression() throws IOException {
+        final var scope = scope();
+        final var older = new MoLangEngine.CompiledExpressions(MoLangParser.Rules.forPack("1.17.30"));
+        final var current = new MoLangEngine.CompiledExpressions(MoLangParser.Rules.forPack("1.17.40"));
+        assertEquals(3F, older.eval(scope, "1+(2 3)").getAsNumber());
+        assertEquals(8F, older.eval(scope, "4*(2(3)+1)").getAsNumber());
+        assertEquals(1F, older.eval(scope, "(math.pi(1)) == math.pi").getAsNumber());
+        assertThrows(ParseException.class, () -> older.eval(scope, "v.x=1 2;"));
+        assertThrows(ParseException.class, () -> older.eval(scope, "1+(2())"));
+        for (String invalid : List.of("1+(2 3)", "4*(2(3)+1)", "(math.pi(1)) == math.pi", "array.values[1 2]")) {
+            assertThrows(ParseException.class, () -> current.eval(scope, invalid), invalid);
+        }
+    }
+
+    @Test
+    void validatesCallTargetsAndParameterCountsBeforeEvaluation() {
+        for (String invalid : List.of("q.health()", "QUERY.is_alive()", "q.get_pack_setting()",
+                "math.pi()", "math.pi(1)", "math.abs", "math.max(1)", "math.sin(1,2)", "math.random()",
+                "math.random_integer(1,2,3)", "math.die_roll(1,2)", "MATH.DIE_ROLL_INTEGER(1,2,3,4)",
+                "v.x()", "temp.x(1)", "c.x(1)", "(q.health)(1)", "q.health(1)(2)", "1(2)")) {
+            assertThrows(ParseException.class, () -> MoLangParser.parse(invalid), invalid);
+        }
+        for (String valid : List.of("q.health", "q.is_alive(1)", "q.property('pack:key')", "math.pi",
+                "math.die_roll(1,1,1)", "math.random_integer(1,1)", "host.callback()")) {
+            assertDoesNotThrow(() -> MoLangParser.parse(valid), valid);
+        }
     }
 
     @Test

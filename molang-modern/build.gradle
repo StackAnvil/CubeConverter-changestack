@@ -12,6 +12,11 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 25
 }
 
+// The optional compiler has no public types. Its API lives in molang.
+tasks.named('javadoc', Javadoc) {
+    exclude 'net/pistonmaster/cubeconverter/molang/MoLangBytecode.java'
+}
+
 dependencies {
     api project(':molang')
 }

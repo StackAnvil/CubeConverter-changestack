@@ -43,6 +43,13 @@ public abstract class ActorPlayback<S extends ActorPlayback.State<P>, P> {
     protected abstract P emptyPose();
     protected abstract void blend(P output, P before, P after, float progress);
 
+    /**
+     * Read the controller reference again after transitions and entry scripts, once per sampled state.
+     * The caller already used the first read to gate playback. A crossfade replaces that incoming
+     * weight with each state's share, including zero. Hosts with no live expression keep unit weight.
+     */
+    protected float referenceWeight() { return 1; }
+
     public final S state(String name) { return states.computeIfAbsent(name, this::createState); }
     public final S current() { return current; }
     public final void select(String name) { pending = state(name); }
@@ -94,7 +101,8 @@ public abstract class ActorPlayback<S extends ActorPlayback.State<P>, P> {
         if (next != null) {
             current = next;
             current.restart();
-            outgoing = (first && forced) || previous.blendDuration() <= 0 ? null : previous;
+            boolean blend = previous.blendDuration() > 0 || previous.outgoingWeight(0) > 0;
+            outgoing = blend && !(first && forced) ? previous : null;
             elapsed = 0;
         } else if (defer) {
             current.restart();
@@ -109,25 +117,26 @@ public abstract class ActorPlayback<S extends ActorPlayback.State<P>, P> {
 
     private void sample(float delta, float weight, P pose) {
         if (outgoing == null) {
-            current.sample(weight, pose);
+            current.sample(weight * referenceWeight(), pose);
             return;
         }
         outgoing.advanceTime(delta);
         elapsed += delta;
         float remaining = outgoing.outgoingWeight(elapsed);
-        if (elapsed >= outgoing.blendDuration()) {
+        // A curve can reach zero early or hold a nonzero weight past its final key.
+        if (remaining == 0) {
             S previous = outgoing;
             outgoing = null;
-            current.sample(weight, pose);
+            current.sample(weight * referenceWeight(), pose);
             previous.clearTime();
         } else if (outgoing.shortestPath()) {
             P before = emptyPose(), after = emptyPose();
-            outgoing.sample(1, before);
-            current.sample(1, after);
+            outgoing.sample(referenceWeight(), before);
+            current.sample(referenceWeight(), after);
             blend(pose, before, after, 1 - remaining);
         } else {
-            outgoing.sample(remaining, pose);
-            current.sample(1 - remaining, pose);
+            outgoing.sample(remaining * referenceWeight(), pose);
+            current.sample((1 - remaining) * referenceWeight(), pose);
         }
     }
 }

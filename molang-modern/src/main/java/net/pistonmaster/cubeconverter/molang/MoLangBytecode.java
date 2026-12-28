@@ -459,7 +459,7 @@ final class MoLangBytecode {
             case UnaryExpression unary -> (unary.op() == UnaryExpression.Op.LOGICAL_NEGATION
                 || unary.op() == UnaryExpression.Op.ARITHMETICAL_NEGATION) && this.pure(unary.expression());
             case BinaryExpression binary -> switch (binary.op()) {
-                case AND, OR, LT, LTE, GT, GTE, ADD, SUB, MUL, DIV, EQ, NEQ -> this.pure(binary.left()) && this.pure(binary.right());
+                case AND, OR, LT, LTE, GT, GTE, ADD, SUB, MUL, DIV, DIV_ABS, EQ, NEQ -> this.pure(binary.left()) && this.pure(binary.right());
                 default -> false;
             };
             case TernaryConditionalExpression ternary -> this.pure(ternary.condition())
@@ -763,26 +763,15 @@ final class MoLangBytecode {
                 }
                 return Context.NUMBER;
             }
-            case DIV -> {
-                final int dividend = code.allocateLocal(TypeKind.FLOAT);
-                final int divisor = code.allocateLocal(TypeKind.FLOAT);
+            case DIV, DIV_ABS -> {
                 this.emit(code, binary.left(), Context.NUMBER);
-                code.fstore(dividend);
                 this.emit(code, binary.right(), Context.NUMBER);
-                code.fstore(divisor);
-                final Label divide = code.newLabel();
-                final Label end = code.newLabel();
-                code.fload(divisor);
-                code.fconst_0();
-                code.fcmpl();
-                code.ifne(divide);
-                code.fconst_0();
-                code.goto_(end);
-                code.labelBinding(divide);
-                code.fload(dividend);
-                code.fload(divisor);
-                code.fdiv();
-                code.labelBinding(end);
+                if (binary.op() == BinaryExpression.Op.DIV_ABS) {
+                    code.invokestatic(ClassDesc.of(Math.class.getName()), "abs",
+                            MethodTypeDesc.of(ConstantDescs.CD_float, ConstantDescs.CD_float));
+                }
+                code.invokestatic(MATH, "divide",
+                        MethodTypeDesc.of(ConstantDescs.CD_float, ConstantDescs.CD_float, ConstantDescs.CD_float));
                 return Context.NUMBER;
             }
             case CONDITIONAL -> {
@@ -964,6 +953,14 @@ final class MoLangBytecode {
                 this.block(code, block, end);
                 code.labelBinding(end);
                 return zero(code, context);
+            }
+            case MoLangControlFlow.WEIGHT -> {
+                if (count != 3) return null;
+                this.emit(code, arguments.get(0), Context.VALUE);
+                this.emit(code, arguments.get(1), Context.NUMBER);
+                this.emit(code, arguments.get(2), Context.NUMBER);
+                helper(code, "weight", VALUE, VALUE, ConstantDescs.CD_float, ConstantDescs.CD_float);
+                return Context.VALUE;
             }
             case MoLangControlFlow.RETURN -> {
                 if (count != 1) {
@@ -1200,7 +1197,7 @@ final class MoLangBytecode {
             case UnaryExpression unary -> unary.op() == UnaryExpression.Op.LOGICAL_NEGATION
                 || unary.op() == UnaryExpression.Op.ARITHMETICAL_NEGATION;
             case BinaryExpression binary -> switch (binary.op()) {
-                case AND, OR, LT, LTE, GT, GTE, ADD, SUB, MUL, DIV, EQ, NEQ -> true;
+                case AND, OR, LT, LTE, GT, GTE, ADD, SUB, MUL, DIV, DIV_ABS, EQ, NEQ -> true;
                 default -> false;
             };
             case TernaryConditionalExpression ternary -> !(ternary.trueExpression() instanceof ExecutionScopeExpression)

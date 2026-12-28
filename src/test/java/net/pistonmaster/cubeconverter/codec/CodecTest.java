@@ -158,7 +158,7 @@ class CodecTest {
 
     @Test void retainsDistinctKeySpellingsUntilTheControllerChecksForDuplicateTimes() {
         var source = json("""
-                {"states":{"idle":{"variables":{"speed":{"remap_curve":{"1":0,"1.0":1}}}}}}
+                {"states":{"idle":{"variables":{"speed":{"input":"q.speed","remap_curve":{"1":0,"1.0":1}}}}}}
                 """);
         var failure = assertThrows(CodecException.class, () -> AnimationController.decoder(2, 4).decode(source));
         assertTrue(failure.getMessage().contains("$.states.idle.variables.speed"));
@@ -260,5 +260,99 @@ class CodecTest {
         assertEquals("$.bad", assertThrows(CodecException.class, () -> mapped.decode(json("""
                 {"bad":2}
                 """))).diagnostic().path());
+    }
+
+    @Test void itemCodecsPreserveAttackCooldownsAndUseSettings() {
+        var cooldown = json("""
+                {"category":"spear","duration":0.75,"type":"attack"}
+                """);
+        var modifiers = json("""
+                {"movement_modifier":0.5,"start_using":"always","start_sound":"demo.draw"}
+                """);
+        assertEquals(cooldown, ClientItem.COOLDOWN.encode(ClientItem.COOLDOWN.decode(cooldown)));
+        assertEquals(modifiers, ClientItem.USE_MODIFIERS.encode(ClientItem.USE_MODIFIERS.decode(modifiers)));
+    }
+
+    @Test void itemUseSettingsFollowTheFileVersionAtEachSchemaChange() {
+        var item = json("""
+                {"format_version":"1.20.40","minecraft:item":{"description":{"identifier":"demo:tool"},"components":{
+                    "minecraft:use_modifiers":{"start_using":"always","start_sound":"drink","use_duration":3}}}}
+                """);
+        assertNull(ClientItem.read(item).useModifiers());
+        var legacy = json("""
+                {"start_sound":"drink","use_duration":3}
+                """);
+        item.addProperty("format_version", "1.20.50");
+        assertEquals(legacy, ClientItem.USE_MODIFIERS.encode(ClientItem.read(item).useModifiers()));
+        item.addProperty("format_version", "1.26.30");
+        var modifiers = item.getAsJsonObject("minecraft:item").getAsJsonObject("components")
+                .getAsJsonObject("minecraft:use_modifiers");
+        assertEquals(modifiers, ClientItem.USE_MODIFIERS.encode(ClientItem.read(item).useModifiers()));
+        modifiers.addProperty("start_sound", "custom.draw");
+        assertThrows(CodecException.class, () -> ClientItem.read(item));
+        item.addProperty("format_version", "1.26.50");
+        assertEquals(modifiers, ClientItem.USE_MODIFIERS.encode(ClientItem.read(item).useModifiers()));
+    }
+
+    @Test void itemCodecsRejectOutOfRangeModifiersAndUnknownTriggers() {
+        for (String invalid : List.of("{\"movement_modifier\":1.1}", "{\"movement_modifier\":-1}",
+                "{\"use_duration\":-1}", "{\"start_using\":\"on_attack\"}", "{\"start_sound\":true}")) {
+            assertThrows(CodecException.class, () -> ClientItem.USE_MODIFIERS.decode(json(invalid)), invalid);
+        }
+        assertThrows(CodecException.class, () -> ClientItem.COOLDOWN.decode(json("""
+                {"category":"test","duration":0.2,"type":"release"}
+                """)));
+    }
+
+    @Test void shortItemVersionsStillLoadLegacyIcons() {
+        var item = ClientItem.read(json("""
+                {"format_version":"1.10","minecraft:item":{"description":{"identifier":"demo:rod"},
+                    "components":{"minecraft:icon":{"texture":"blaze_rod"}}}}
+                """));
+        assertEquals("blaze_rod", item.icon());
+    }
+
+    @Test void olderItemsSkipUnavailableCooldowns() {
+        var document = json("""
+                {"format_version":"1.20.9","minecraft:item":{"description":{"identifier":"demo:tool"},"components":{
+                    "minecraft:cooldown":{"category":"tools","duration":1,"type":"attack"}}}}
+                """);
+        assertNull(ClientItem.read(document).cooldown());
+        document.addProperty("format_version", "1.20.10");
+        assertEquals(new ClientItem.Cooldown("tools", 1, ClientItem.CooldownType.ATTACK),
+                ClientItem.read(document).cooldown());
+    }
+
+    @Test void legacyItemsReadNumericFlagsAndBooleanDurationsWithoutChangingTheSource() {
+        var document = json("""
+                {"format_version":"1.21.39","minecraft:item":{"description":{"identifier":"demo:tool"},"components":{
+                    "minecraft:cooldown":{"category":"tools","duration":true},
+                    "minecraft:use_modifiers":{"movement_modifier":false,"emit_vibrations":0,"use_duration":true}}}}
+                """);
+        var original = document.deepCopy();
+        var item = ClientItem.read(document);
+        assertEquals(new ClientItem.Cooldown("tools", 1), item.cooldown());
+        assertEquals(new ClientItem.UseModifiers(0, false, 1F), item.useModifiers());
+        assertEquals(original, document);
+        document.addProperty("format_version", "1.21.40");
+        assertThrows(CodecException.class, () -> ClientItem.read(document));
+        var components = document.getAsJsonObject("minecraft:item").getAsJsonObject("components");
+        components.remove("minecraft:cooldown");
+        components.add("minecraft:use_modifiers", json("{\"emit_vibrations\":0}"));
+        assertThrows(CodecException.class, () -> ClientItem.read(document));
+    }
+
+    @Test void olderItemsTreatNullSettingsAsOmitted() {
+        var document = json("""
+                {"format_version":"1.26.20","minecraft:item":{"description":{"identifier":"demo:tool"},"components":{
+                    "minecraft:cooldown":null,"minecraft:use_modifiers":{"use_duration":null,"emit_vibrations":null}}}}
+                """);
+        var item = ClientItem.read(document);
+        assertNull(item.cooldown());
+        assertEquals(new ClientItem.UseModifiers(1, true, null), item.useModifiers());
+        document.addProperty("format_version", "1.26.30");
+        assertThrows(CodecException.class, () -> ClientItem.read(document));
+        document.getAsJsonObject("minecraft:item").getAsJsonObject("components").remove("minecraft:cooldown");
+        assertThrows(CodecException.class, () -> ClientItem.read(document));
     }
 }

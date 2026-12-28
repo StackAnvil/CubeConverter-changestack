@@ -28,6 +28,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Array;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 @ApiStatus.NonExtendable
@@ -79,9 +80,32 @@ public sealed interface Value permits JavaValue, Function, ObjectValue, ArrayVal
     default float getAsNumber() {
         if (this instanceof NumberValue) {
             return ((NumberValue) this).value();
+        } else if (this instanceof StringValue string) {
+            return Float.intBitsToFloat((int) stringHash(string.value()));
         } else {
             return 0;
         }
+    }
+
+    // Bedrock stores the 64-bit FNV-1 name hash in the same slot as a float. Numeric
+    // instructions read the low word. Empty strings use the zero payload.
+    private static long stringHash(final String value) {
+        final int end = value.indexOf('\0');
+        if (value.isEmpty() || end == 0) return 0;
+        long hash = 0xcbf29ce484222325L;
+        for (final byte part : (end < 0 ? value : value.substring(0, end)).getBytes(StandardCharsets.UTF_8)) {
+            hash = hash * 0x100000001b3L ^ Byte.toUnsignedLong(part);
+        }
+        return hash;
+    }
+
+    /** The second runtime operand or an embedded literal selects the comparison width. */
+    @ApiStatus.Internal
+    static boolean equal(final Value first, final Value second) {
+        if (first == null || second == null) return false;
+        if (!second.isString()) return first.getAsNumber() == second.getAsNumber();
+        if (first.isString()) return first.getAsString().equals(second.getAsString());
+        return Integer.toUnsignedLong(Float.floatToRawIntBits(first.getAsNumber())) == stringHash(second.getAsString());
     }
 
     default boolean getAsBoolean() {

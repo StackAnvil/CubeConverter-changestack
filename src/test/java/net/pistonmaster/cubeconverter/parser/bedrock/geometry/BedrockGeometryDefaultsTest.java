@@ -1,6 +1,8 @@
 package net.pistonmaster.cubeconverter.parser.bedrock.geometry;
 
+import net.pistonmaster.cubeconverter.model.GeometryQueries;
 import net.pistonmaster.cubeconverter.model.element.Bone;
+import net.pistonmaster.cubeconverter.model.element.GeometryBounds;
 import net.pistonmaster.cubeconverter.util.element.Direction;
 import org.junit.jupiter.api.Test;
 
@@ -31,5 +33,29 @@ class BedrockGeometryDefaultsTest {
         final var cubes = bone().getCubes();
         assertEquals(0.25F, cubes.get(0).getInflate());
         assertEquals(0F, cubes.get(1).getInflate());
+    }
+
+    @Test
+    void boneBoundsUseTheAuthoredFacesAndRotateTheCubeBeforeIncludingTheBonePivot() {
+        var model = BedrockGeometryParser.parse("""
+                {"format_version":"1.21.0","minecraft:geometry":[{"bones":[
+                  {"name":"panel","cubes":[
+                    {"origin":[-3,-4,-5],"size":[6,8,10],"uv":{"west":{"uv":[0,0]}}},
+                    {"origin":[-12,-12,-12],"size":[24,24,24],"uv":{}}]},
+                  {"name":"turn","pivot":[1,2,3],"rotation":[0,90,0],"cubes":[
+                    {"origin":[-3,-4,-5],"size":[6,8,10],"pivot":[0,0,0],"rotation":[0,0,90],"uv":[0,0]}]},
+                  {"name":"mirror","mirror":true,"cubes":[
+                    {"origin":[-3,-4,-5],"size":[6,8,10],"uv":{"west":{"uv":[0,0],"uv_size":[0,0]}}}]}
+                ]}]}
+                """).get(0);
+        assertEquals(new GeometryBounds(0, -4, -5, 3, 4, 5), GeometryQueries.bounds(model.bones().get(0)));
+        var box = GeometryQueries.bounds(model.bones().get(1));
+        assertEquals(-5, box.minX(), 1E-5F);
+        assertEquals(3, box.maxX(), 1E-5F);
+        assertEquals(-1, box.minY(), 1E-5F);
+        assertEquals(5, box.maxY(), 1E-5F);
+        assertEquals(-8, box.minZ(), 1E-5F);
+        assertEquals(2, box.maxZ(), 1E-5F);
+        assertEquals(new GeometryBounds(-3, -4, -5, 0, 4, 5), GeometryQueries.bounds(model.bones().get(2)));
     }
 }

@@ -24,6 +24,7 @@ import net.pistonmaster.cubeconverter.molang.runtime.value.Value;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
 
 /**
@@ -84,6 +85,12 @@ public final class MoLangSlots {
             return this.storedNumber(slot) != 0F;
         }
         return member != null && member.getAsBoolean();
+    }
+
+    /** The object stored in a slot, or {@code null} for a number, another kind of value or an empty slot. */
+    public ObjectValue object(final int slot) {
+        final Value value = this.member(slot);
+        return value != NUMBER && value instanceof ObjectValue object ? object : null;
     }
 
     /** The member, or {@code null} for an empty slot. */
@@ -204,6 +211,10 @@ public final class MoLangSlots {
         }
 
         /** The key's index, or -1 when the key has none. */
+        void forEach(final BiConsumer<? super K, ? super Integer> action) {
+            this.indices.forEach(action);
+        }
+
         public int find(final K key) {
             final Integer known = this.indices.get(key);
             return known == null ? -1 : known;

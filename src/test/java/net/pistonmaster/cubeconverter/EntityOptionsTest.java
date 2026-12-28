@@ -1,6 +1,7 @@
 package net.pistonmaster.cubeconverter;
 
 import net.pistonmaster.cubeconverter.parser.bedrock.data.BedrockDataParser;
+import net.pistonmaster.cubeconverter.resource.PackJson;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -8,6 +9,18 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class EntityOptionsTest {
+    @Test
+    void legacyScriptLiteralsAreLowercasedWithoutChangingTheSourceDocument() {
+        var input = PackJson.object("""
+                {"format_version":"1.10.0","minecraft:client_entity":{"description":{"identifier":"test:actor",
+                 "scripts":{"pre_animation":["v.y=q.get_default_bone_pivot('HEAD','Y');"]}}}}
+                """);
+        var saved = input.deepCopy();
+        var parsed = BedrockDataParser.parseEntity(input);
+        assertEquals(List.of("v.y=q.get_default_bone_pivot('head','y');"), parsed.scripts().preAnimation());
+        assertEquals(saved, input);
+    }
+
     @Test
     void readsSulfurCubeHeldItemScaleAndDefaultsInvalidFactorsToOne() {
         var entity = BedrockDataParser.parseEntity("""
@@ -20,6 +33,22 @@ class EntityOptionsTest {
                     """.formatted(field));
             assertEquals(1F, other.options().heldItemScale());
         }
+    }
+
+    @Test
+    void mainHandScaleUsesTheCurrentHolderAndDefaultsInvalidResultsToOne() {
+        var options = BedrockDataParser.parseEntity("""
+                {"format_version":"1.26.0","minecraft:client_entity":{"description":{"identifier":"demo:actor",
+                 "held_item_scale":"v.factor"}}}
+                """).options();
+        assertEquals(1F, options.heldItemScale());
+        assertEquals(2F, options.heldItemScale(expression -> {
+            assertEquals("v.factor", expression);
+            return 2F;
+        }));
+        assertEquals(.5F, options.heldItemScale(expression -> .5F));
+        for (float value : new float[]{0F, -1F, Float.NaN, Float.POSITIVE_INFINITY})
+            assertEquals(1F, options.heldItemScale(expression -> value));
     }
 
     @Test

@@ -45,6 +45,7 @@ import java.io.IOException;
 import java.lang.invoke.MethodHandles;
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -60,12 +61,14 @@ final class MoLangControlFlow {
     static final String READ = "\0viabedrock_read";
     static final String COALESCE = "\0viabedrock_coalesce";
     static final String EQUAL = "\0viabedrock_equal";
+    static final String WEIGHT = "\0viabedrock_weight";
     static final String LOOP = "\0viabedrock_loop";
     static final String FOR_EACH = "\0viabedrock_for_each";
     static final String CONTINUE = "\0viabedrock_continue";
     static final String RETURN = "\0viabedrock_return";
     static final String BREAK = "\0viabedrock_break";
     static final String LOAD = "\0viabedrock_load";
+    static final String FIELD = "\0viabedrock_field";
     static final String STORE = "\0viabedrock_store";
     static final String EXECUTE_SCOPE = "\0viabedrock_scope";
     private static final Set<String> RANDOM_MATH = Set.of("random", "random_integer", "die_roll", "die_roll_integer");
@@ -93,8 +96,12 @@ final class MoLangControlFlow {
     MoLangControlFlow() {
     }
 
+    static boolean constantNumber(final List<Expression> expressions) {
+        return expressions.size() == 1 && constantNumber(expressions.get(0), 0);
+    }
+
     static Lowered lower(final List<Expression> expressions) throws IOException {
-        if (expressions.size() == 1 && constantNumber(expressions.get(0), 0)) {
+        if (constantNumber(expressions)) {
             return new Lowered(List.of(quiet(expressions.get(0))));
         }
         return new Lowered(lower(expressions, 0));
@@ -108,10 +115,11 @@ final class MoLangControlFlow {
         return List.copyOf(result);
     }
 
-    private static Expression lower(final Expression expression, final int depth) throws IOException {
+    private static Expression lower(final Expression original, final int depth) throws IOException {
         if (depth > MoLangParser.MAX_NESTING) {
             throw new IOException("The Molang expression is too deeply nested");
         }
+        final Expression expression = MoLangArithmetic.simplify(original, depth);
         if (constantNumber(expression, depth)) {
             return load(quiet(expression));
         }
@@ -143,7 +151,22 @@ final class MoLangControlFlow {
             } else if (control.equals("for_each")) {
                 return load(call(FOR_EACH, arguments));
             }
-            return load(new CallExpression(callee(function.function(), depth + 1), List.copyOf(arguments)));
+            Expression callee = callee(function.function(), depth + 1);
+            if (math && callee instanceof AccessExpression access && arguments.size() >= 2
+                    && !constantNumber(function.arguments().get(1), depth + 1)) {
+                if (access.property().equalsIgnoreCase("mod")) {
+                    // Only the runtime divisor instruction guards a zero modulus.
+                    callee = new AccessExpression(access.object(), MoLangMath.RUNTIME_MOD);
+                } else if (access.property().equalsIgnoreCase("copy_sign")) {
+                    // Bedrock retains the sign of a constant zero but treats a runtime zero as positive.
+                    callee = new AccessExpression(access.object(), MoLangMath.RUNTIME_COPY_SIGN);
+                } else if ((access.property().equalsIgnoreCase("min") || access.property().equalsIgnoreCase("max"))
+                        && constantNumber(function.arguments().get(0), depth + 1)) {
+                    // A single immediate sits on the right, which breaks ties for unordered operands.
+                    Collections.swap(arguments, 0, 1);
+                }
+            }
+            return load(new CallExpression(callee, List.copyOf(arguments)));
         } else if (expression instanceof BinaryExpression binary) {
             if (binary.op() == BinaryExpression.Op.ASSIGN) {
                 final Expression value = temporary(binary.left()) && constantNumber(binary.right(), depth + 1)
@@ -152,6 +175,12 @@ final class MoLangControlFlow {
             }
             if (binary.op() == BinaryExpression.Op.NULL_COALESCE) {
                 return call(COALESCE, List.of(lower(binary.left(), depth + 1), lower(binary.right(), depth + 1)));
+            }
+            if (binary.op() == BinaryExpression.Op.DIV && constantNumber(binary.right(), depth + 1)) {
+                // A constant divisor becomes a float reciprocal. Keep the product separate:
+                // even division by one forces a numeric result.
+                final Expression reciprocal = quiet(new BinaryExpression(BinaryExpression.Op.DIV, FloatExpression.ONE, binary.right()));
+                return load(new BinaryExpression(BinaryExpression.Op.MUL, lower(binary.left(), depth + 1), reciprocal));
             }
             if (binary.op() == BinaryExpression.Op.CONDITIONAL) {
                 return new BinaryExpression(binary.op(), lower(binary.left(), depth + 1), lower(binary.right(), depth + 1));
@@ -168,11 +197,23 @@ final class MoLangControlFlow {
                 terms.add(cursor);
                 return logical(binary.op(), terms, 0, terms.size(), depth + 1);
             }
-            final Expression left = constantNumber(binary.left(), depth + 1) ? quiet(binary.left()) : lower(binary.left(), depth + 1);
-            final Expression right = constantNumber(binary.right(), depth + 1) ? quiet(binary.right()) : lower(binary.right(), depth + 1);
+            final boolean numericLeft = constantNumber(binary.left(), depth + 1);
+            final boolean numericRight = constantNumber(binary.right(), depth + 1);
+            final Expression a = numericLeft ? quiet(binary.left()) : lower(binary.left(), depth + 1);
+            final Expression b = numericRight ? quiet(binary.right()) : lower(binary.right(), depth + 1);
+            // Bedrock embeds a numeric constant in preference to a string. Otherwise,
+            // a literal on the left selects the comparison just like a literal on the right.
+            final boolean reverse = (binary.op() == BinaryExpression.Op.EQ || binary.op() == BinaryExpression.Op.NEQ)
+                    && (numericLeft || binary.left() instanceof StringExpression && !numericRight);
+            final Expression left = reverse ? b : a;
+            final Expression right = reverse ? a : b;
             if (binary.op() == BinaryExpression.Op.EQ || binary.op() == BinaryExpression.Op.NEQ) {
                 final Expression equality = call(EQUAL, List.of(left, right));
                 return load(binary.op() == BinaryExpression.Op.EQ ? equality : new UnaryExpression(UnaryExpression.Op.LOGICAL_NEGATION, equality));
+            }
+            if (binary.op() == BinaryExpression.Op.ARROW && variable(binary.right())) {
+                // A hidden field on a valid actor reads as zero. A missing actor still propagates to ??.
+                return load(new BinaryExpression(binary.op(), left, call(COALESCE, List.of(right, FloatExpression.ZERO))));
             }
             return load(new BinaryExpression(binary.op(), left, right));
         } else if (expression instanceof TernaryConditionalExpression ternary) {
@@ -226,7 +267,7 @@ final class MoLangControlFlow {
     }
 
     /** Numeric compiler constants can be embedded in temporary-store and operator payloads. */
-    private static boolean constantNumber(final Expression expression, final int depth) {
+    static boolean constantNumber(final Expression expression, final int depth) {
         if (depth > MoLangParser.MAX_NESTING) {
             return false;
         }
@@ -240,6 +281,7 @@ final class MoLangControlFlow {
             return unary.op() != UnaryExpression.Op.RETURN && constantNumber(unary.expression(), depth + 1);
         }
         if (expression instanceof BinaryExpression binary) {
+            if (cancels(binary)) return true;
             return binary.op() != BinaryExpression.Op.ASSIGN && binary.op() != BinaryExpression.Op.ARROW
                 && binary.op() != BinaryExpression.Op.NULL_COALESCE
                 && constantNumber(binary.left(), depth + 1) && constantNumber(binary.right(), depth + 1);
@@ -258,12 +300,40 @@ final class MoLangControlFlow {
         return false;
     }
 
+    static Expression numericConstant(final Expression expression, final int depth) {
+        return constantNumber(expression, depth) ? quiet(expression) : null;
+    }
+
+    static String variableKey(final Expression value) {
+        if (!(value instanceof AccessExpression access) || !(access.object() instanceof IdentifierExpression owner)
+                || !variable(owner)) return null;
+        // The accepted roots are v/variable, t/temp and c/context.
+        return owner.name().charAt(0) + access.property().toLowerCase(Locale.ROOT);
+    }
+
+    // Bedrock folds x - x for a direct variable even when its value is not finite.
+    // Do not discard calls or index expressions, which may have side effects.
+    private static boolean cancels(final BinaryExpression binary) {
+        final Expression right;
+        if (binary.op() == BinaryExpression.Op.SUB) {
+            right = binary.right();
+        } else if (binary.op() == BinaryExpression.Op.ADD && binary.right() instanceof UnaryExpression negated
+                && negated.op() == UnaryExpression.Op.ARITHMETICAL_NEGATION) {
+            right = negated.expression();
+        } else {
+            return false;
+        }
+        final String left = variableKey(binary.left());
+        return left != null && left.equals(variableKey(right));
+    }
+
     /**
      * Fold literal subtrees only after deciding which operations update Bedrock's result slot.
      * Math bindings can differ between scopes that share the same compiled expression.
      */
-    private static Expression quiet(final Expression expression) {
+    static Expression quiet(final Expression expression) {
         if (expression instanceof BinaryExpression binary) {
+            if (cancels(binary)) return FloatExpression.ZERO;
             final Expression left = quiet(binary.left());
             final Expression right = quiet(binary.right());
             if (left instanceof FloatExpression a && right instanceof FloatExpression b) {
@@ -312,7 +382,8 @@ final class MoLangControlFlow {
             case ADD -> left + right;
             case SUB -> left - right;
             case MUL -> left * right;
-            case DIV -> right == 0F ? 0F : left / right;
+            case DIV -> MoLangMath.divide(left, right);
+            case DIV_ABS -> MoLangMath.divide(left, Math.abs(right));
             case LT -> left < right ? 1F : 0F;
             case LTE -> left <= right ? 1F : 0F;
             case GT -> left > right ? 1F : 0F;
@@ -331,8 +402,22 @@ final class MoLangControlFlow {
     }
 
     private static Expression target(final Expression expression, final int depth) throws IOException {
-        return expression instanceof AccessExpression access
-            ? new AccessExpression(lower(access.object(), depth + 1), access.property()) : lower(expression, depth);
+        if (!(expression instanceof AccessExpression access)) {
+            return lower(expression, depth);
+        }
+        Expression root = access.object();
+        while (root instanceof AccessExpression member) root = member.object();
+        if (root instanceof IdentifierExpression identifier && (identifier.name().equalsIgnoreCase("v")
+                || identifier.name().equalsIgnoreCase("variable") || temporary(access))) {
+            return new AccessExpression(fieldTarget(access.object(), depth + 1), access.property());
+        }
+        return new AccessExpression(lower(access.object(), depth + 1), access.property());
+    }
+
+    private static Expression fieldTarget(final Expression owner, final int depth) throws IOException {
+        return owner instanceof AccessExpression field
+            ? call(FIELD, List.of(fieldTarget(field.object(), depth + 1), new StringExpression(field.property().toLowerCase(Locale.ROOT))))
+            : lower(owner, depth);
     }
 
     private static boolean variable(final Expression expression) {
@@ -379,12 +464,12 @@ final class MoLangControlFlow {
             result.reference(binding, name, -1);
             return value;
         });
+        bind.accept(FIELD, (Function<Object>) (context, arguments) ->
+                MoLangStruct.target(arguments.next().eval(), arguments.next().eval().getAsString()));
         bind.accept(STORE, (Function<Object>) (context, arguments) -> {
             final AccessExpression target = (AccessExpression) arguments.next().expression();
             final Value value = arguments.next().eval();
-            if (context.eval(target.object()) instanceof ObjectValue binding) {
-                binding.set(target.property(), value instanceof NumberValue && !Float.isFinite(value.getAsNumber()) ? NumberValue.zero() : value);
-            }
+            store(context.eval(target.object()), new MemberSlot(target.property()), value);
             return result.value();
         });
         bind.accept(EXECUTE_SCOPE, (Function<Object>) (context, arguments) -> {
@@ -405,6 +490,8 @@ final class MoLangControlFlow {
                 return right.eval();
             }
         });
+        bind.accept(WEIGHT, (Function<Object>) (context, arguments) -> weight(arguments.next().eval(),
+                arguments.next().eval().getAsNumber(), arguments.next().eval().getAsNumber()));
         bind.accept(RETURN, (Function<Object>) (ignoredContext, arguments) -> {
             throw new FlowSignal(FlowKind.RETURN, arguments.next().eval());
         });
@@ -432,9 +519,7 @@ final class MoLangControlFlow {
             final Value body = arguments.next().eval();
             if (source instanceof ArrayValue array) {
                 for (final Value value : array.values()) {
-                    if (context.eval(target.object()) instanceof MutableObjectBinding binding) {
-                        binding.set(target.property(), value);
-                    }
+                    bindEach(context.eval(target.object()), target.property(), value);
                     if (!runtime.iteration(context, body)) {
                         break;
                     }
@@ -560,6 +645,10 @@ final class MoLangControlFlow {
     }
 
     /** Whether a loop continues after a body ended by a signal. Signals other than break and continue propagate. */
+    private static Value weight(final Value value, final float factor, final float offset) {
+        return factor == 1F && offset == 0F ? value : NumberValue.of(value.getAsNumber() * factor + offset);
+    }
+
     private static boolean continues(final FlowSignal signal) {
         return switch (signal.kind) {
             case BREAK -> false;
@@ -579,17 +668,11 @@ final class MoLangControlFlow {
     }
 
     private static Value index(final Value source, final float position) {
-        if (!(source instanceof ArrayValue list)) {
-            return Value.nil();
-        }
-        final Value[] items = list.values();
-        return items[Math.max(0, (int) position) % items.length];
+        return source instanceof ArrayValue list ? list.get(position) : Value.nil();
     }
 
     private static boolean equal(final Value first, final Value second) {
-        return first != null && second != null && (first.isString() || second.isString()
-            ? first.isString() && second.isString() && first.getAsString().equals(second.getAsString())
-            : first.getAsNumber() == second.getAsNumber());
+        return Value.equal(first, second);
     }
 
     // Entry points of the generated classes for the result slot, flow signals and loops.
@@ -641,9 +724,7 @@ final class MoLangControlFlow {
     }
 
     private static void bindEach(final Value object, final String property, final Value value) {
-        if (object instanceof MutableObjectBinding binding) {
-            binding.set(property, value);
-        }
+        store(object, new MemberSlot(property), value);
     }
 
     /** A member site for generated classes, which cannot name the private type. */
@@ -777,14 +858,16 @@ final class MoLangControlFlow {
         if (object instanceof MoLangEngine.SlottedMembers slotted) {
             final int slot = member.slot(slotted);
             if (slot >= 0) {
-                slotted.set(slot, stored);
+                slotted.set(slot, MoLangStruct.assign(slotted.object(slot), stored));
                 return;
             }
         }
         if (object instanceof MoLangEngine.KeyedMembers keyed) {
-            keyed.set(member.key(keyed), stored);
+            final long key = member.key(keyed);
+            final ObjectProperty prior = keyed.property(key);
+            keyed.set(key, prior == null ? stored : MoLangStruct.assign(prior.value(), stored));
         } else if (object instanceof ObjectValue members) {
-            members.set(member.name, stored);
+            members.set(member.name, MoLangStruct.assign(members.get(member.name), stored));
         }
     }
 
@@ -793,7 +876,11 @@ final class MoLangControlFlow {
         if (object instanceof MoLangEngine.SlottedMembers slotted) {
             final int slot = member.slot(slotted);
             if (slot >= 0) {
-                slotted.set(slot, stored);
+                if (slotted.object(slot) instanceof MoLangStruct struct) {
+                    slotted.set(slot, MoLangStruct.assign(struct, NumberValue.of(stored)));
+                } else {
+                    slotted.set(slot, stored);
+                }
                 return;
             }
         }
@@ -985,12 +1072,12 @@ final class MoLangControlFlow {
                     return left.number(frame) * right.number(frame);
                 }
             };
-            case DIV -> new NumberNode() {
+            case DIV, DIV_ABS -> new NumberNode() {
                 @Override
                 public float number(final Frame frame) {
                     final float dividend = left.number(frame);
                     final float divisor = right.number(frame);
-                    return divisor == 0F ? 0F : dividend / divisor;
+                    return MoLangMath.divide(dividend, binary.op() == BinaryExpression.Op.DIV_ABS ? Math.abs(divisor) : divisor);
                 }
             };
             case CONDITIONAL -> frame -> left.test(frame) ? conditional(frame, right.eval(frame)) : NumberValue.zero();
@@ -1020,8 +1107,7 @@ final class MoLangControlFlow {
                         } else {
                             final Value first = left.eval(frame);
                             final Value second = right.eval(frame);
-                            same = first instanceof StringValue firstString && second instanceof StringValue secondString
-                                ? firstString.value().equals(secondString.value()) : first.getAsNumber() == second.getAsNumber();
+                            same = equal(first, second);
                         }
                         return same == equal ? 1F : 0F;
                     }
@@ -1127,6 +1213,13 @@ final class MoLangControlFlow {
                     return value;
                 };
             }
+            case FIELD -> {
+                if (count != 2 || !(arguments.get(1) instanceof StringExpression property)) {
+                    return null;
+                }
+                final Node owner = compile(arguments.get(0));
+                return frame -> MoLangStruct.target(owner.eval(frame), property.value());
+            }
             case STORE -> {
                 if (count != 2 || !(arguments.get(0) instanceof AccessExpression target)) {
                     return null;
@@ -1176,6 +1269,13 @@ final class MoLangControlFlow {
                         return right.eval(frame);
                     }
                 };
+            }
+            case WEIGHT -> {
+                if (count != 3) return null;
+                final Node value = compile(arguments.get(0));
+                final Node factor = compile(arguments.get(1));
+                final Node offset = compile(arguments.get(2));
+                return frame -> weight(value.eval(frame), factor.number(frame), offset.number(frame));
             }
             case RETURN -> {
                 if (count != 1) {

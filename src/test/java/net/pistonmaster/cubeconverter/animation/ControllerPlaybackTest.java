@@ -56,6 +56,30 @@ class ControllerPlaybackTest {
         assertNull(player.advance(.75F, source -> 0, (key, value) -> {}).outgoing());
     }
 
+    @Test void blendCurvesStartAtFullWeightAndHoldAnAuthoredFinalContribution() {
+        var controller = AnimationController.read(JsonParser.parseString("""
+                {"states":{"default":{"animations":["idle"],"blend_transition":{"10":0.25},
+                    "transitions":[{"next":1}]},"next":{"animations":["move"]}}}
+                """).getAsJsonObject(), 2, 1);
+        var player = new ControllerPlayback(controller);
+        var middle = player.advance(5, source -> 0, (key, value) -> {});
+        assertEquals(.625F, middle.outgoingWeight());
+        var held = player.advance(7, source -> 0, (key, value) -> {});
+        assertEquals(List.of(new ControllerPlayback.Weighted("idle", .25F),
+                new ControllerPlayback.Weighted("move", .75F)), held.animations());
+    }
+
+    @Test void aFinishedCrossfadeCannotResumeAtALaterKey() {
+        var controller = AnimationController.read(JsonParser.parseString("""
+                {"states":{"default":{"animations":["idle"],"blend_transition":{"0":1,"1":0,"2":0,"3":1},
+                    "transitions":[{"next":1}]},"next":{"animations":["move"]}}}
+                """).getAsJsonObject(), 2, 1);
+        var player = new ControllerPlayback(controller);
+        assertNull(player.advance(1.5F, source -> 0, (key, value) -> {}).outgoing());
+        assertEquals(List.of(new ControllerPlayback.Weighted("move", 1)),
+                player.advance(1.5F, source -> 0, (key, value) -> {}).animations());
+    }
+
     @Test void firstTrueTransitionRunsScriptsOnceAndBlendsUsingOutgoingDuration() {
         var controller = AnimationController.read(JsonParser.parseString("""
                 {"states":{"default":{"on_entry":"enter","on_exit":"leave","animations":["idle"],

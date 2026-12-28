@@ -7,6 +7,7 @@ import net.pistonmaster.cubeconverter.codec.JsonInput;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,15 +36,32 @@ public final class ResourceIndex<T> {
         }
     }
 
-    private record Candidate<T>(Source source, Supplier<T> read) {}
+    private record Candidate<T>(String name, Source source, Supplier<T> read) {}
+    private record Resolved<T>(String name, Entry<T> entry) {}
     private final Map<String, List<Candidate<T>>> candidates = new LinkedHashMap<>();
-    private final Map<String, Optional<Entry<T>>> cache = new ConcurrentHashMap<>();
+    private final Map<String, Optional<Resolved<T>>> cache = new ConcurrentHashMap<>();
     private final Consumer<PackResources.Problem> report;
+    private final boolean folded;
 
-    ResourceIndex(Consumer<PackResources.Problem> report) { this.report = report; }
+    ResourceIndex(Consumer<PackResources.Problem> report) {
+        this(report, false);
+    }
+
+    ResourceIndex(Consumer<PackResources.Problem> report, boolean folded) {
+        this.report = report;
+        this.folded = folded;
+    }
+
+    static boolean folded(String section) {
+        return ActorDefinitions.animation(section) || section.equals("render_controllers") || section.equals("geometry");
+    }
+
+    private String key(String name) {
+        return folded ? BedrockNames.lowercase(name) : name;
+    }
 
     void add(String name, Source source, Supplier<T> read) {
-        candidates.computeIfAbsent(name, ignored -> new ArrayList<>()).add(new Candidate<>(source, read));
+        candidates.computeIfAbsent(key(name), ignored -> new ArrayList<>()).add(new Candidate<>(name, source, read));
     }
 
     void index(Type<T> type, Source source, JsonObject document) {
@@ -62,22 +80,32 @@ public final class ResourceIndex<T> {
     }
 
     /** Includes names whose definitions have not yet been validated. */
-    public Set<String> names() { return Collections.unmodifiableSet(candidates.keySet()); }
+    public Set<String> names() {
+        if (!folded) return Collections.unmodifiableSet(candidates.keySet());
+        var names = new LinkedHashSet<String>();
+        for (var group : candidates.values()) names.add(group.get(group.size() - 1).name);
+        return Collections.unmodifiableSet(names);
+    }
+
+    boolean contains(String name) {
+        return candidates.containsKey(key(name));
+    }
 
     public Optional<Entry<T>> find(String name) {
-        if (!candidates.containsKey(name)) return Optional.empty();
-        return cache.computeIfAbsent(name, this::resolve);
+        String key = key(name);
+        if (!candidates.containsKey(key)) return Optional.empty();
+        return cache.computeIfAbsent(key, this::resolve).map(Resolved::entry);
     }
 
     public T get(String name) { return find(name).map(Entry::value).orElse(null); }
 
-    private Optional<Entry<T>> resolve(String name) {
+    private Optional<Resolved<T>> resolve(String name) {
         var entries = candidates.get(name);
         for (int i = entries.size() - 1; i >= 0; i--) {
             var entry = entries.get(i);
             try {
                 T value = entry.read.get();
-                if (value != null) return Optional.of(new Entry<>(entry.source, value));
+                if (value != null) return Optional.of(new Resolved<>(entry.name, new Entry<>(entry.source, value)));
             } catch (RuntimeException error) {
                 report.accept(new PackResources.Problem(entry.source.layer.name(), entry.source.path, error));
             }
@@ -87,7 +115,8 @@ public final class ResourceIndex<T> {
 
     public Map<String, T> values() {
         var values = new LinkedHashMap<String, T>();
-        for (var name : names()) find(name).ifPresent(entry -> values.put(name, entry.value));
-        return Collections.unmodifiableMap(values);
+        for (var key : candidates.keySet())
+            cache.computeIfAbsent(key, this::resolve).ifPresent(hit -> values.put(hit.name, hit.entry.value));
+        return folded ? BedrockNames.index(values) : Collections.unmodifiableMap(values);
     }
 }

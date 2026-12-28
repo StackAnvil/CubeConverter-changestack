@@ -9,7 +9,11 @@ public record BoneTrack(Channel position, Channel rotation, Channel scale, boole
     public record Rotations(List<Step> steps) implements Value {
         public Rotations { steps = List.copyOf(steps); }
     }
-    public record Frame(float time, Value pre, Value post, boolean spline) {}
+    public record Frame(float time, Value pre, Value post, boolean spline, boolean hasPost) {
+        public Frame(float time, Value pre, Value post, boolean spline) {
+            this(time, pre, post, spline, true);
+        }
+    }
     public record Channel(List<Frame> frames) {
         public Channel {
             frames = List.copyOf(frames);

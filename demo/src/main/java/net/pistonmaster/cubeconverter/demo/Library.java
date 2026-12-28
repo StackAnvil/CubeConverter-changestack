@@ -2,13 +2,17 @@ package net.pistonmaster.cubeconverter.demo;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import net.pistonmaster.cubeconverter.codec.FormatVersion;
 import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.codec.JsonEncoder;
+import net.pistonmaster.cubeconverter.resource.EntityLayers;
 import net.pistonmaster.cubeconverter.resource.LibraryInput;
 import net.pistonmaster.cubeconverter.resource.LibraryResult;
 import net.pistonmaster.cubeconverter.resource.ResourceLibrary;
 
 final class Library {
+    static final FormatVersion CLIENT = new FormatVersion(1, 26, 70);
+
     private Library() {}
 
     private static final JsonEncoder<JsonObject> DOCUMENT = (out, value) -> out.write(value);
@@ -24,7 +28,10 @@ final class Library {
             JsonCodecs.STRING.map().field("versions", LibraryResult::versions));
 
     static JsonObject resolve(String input) {
-        var documents = LibraryInput.DECODER.decode(JsonParser.parseString(input));
-        return OUTPUT.encode(ResourceLibrary.resolve(documents, new int[]{1, 26, 70})).getAsJsonObject();
+        var root = JsonParser.parseString(input).getAsJsonObject();
+        var documents = LibraryInput.DECODER.decode(root);
+        int[] client = { CLIENT.major(), CLIENT.minor(), CLIENT.patch() };
+        var version = root.has("entityVersion") ? EntityLayers.engineVersion(root.get("entityVersion")) : client;
+        return OUTPUT.encode(ResourceLibrary.resolve(documents, client, version)).getAsJsonObject();
     }
 }

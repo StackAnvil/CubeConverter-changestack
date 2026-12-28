@@ -5,9 +5,11 @@ import net.pistonmaster.cubeconverter.util.element.Vec3;
 /** Axis-aligned authored cube bounds in model pixels, before rotations and animation. */
 public record GeometryBounds(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
     public static GeometryBounds box(Vec3 origin, Vec3 size, Vec3 inflate) {
-        var low = origin.subtract(inflate);
-        var high = origin.add(size).add(inflate);
-        return new GeometryBounds(low.getX(), low.getY(), low.getZ(), high.getX(), high.getY(), high.getZ());
+        // Negative sizes or a large deflation can reverse either endpoint independently on each axis.
+        var a = origin.subtract(inflate);
+        var b = origin.add(size).add(inflate);
+        return new GeometryBounds(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()), Math.min(a.getZ(), b.getZ()),
+                Math.max(a.getX(), b.getX()), Math.max(a.getY(), b.getY()), Math.max(a.getZ(), b.getZ()));
     }
 
     public GeometryBounds union(GeometryBounds other) {

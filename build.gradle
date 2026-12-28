@@ -106,6 +106,10 @@ configure([rootProject, project(':vv-json')]) {
             from shared.output
         }
         tasks.named('sourcesJar') { from shared.allSource }
+        tasks.named('javadoc', Javadoc) {
+            source shared.allJava
+            classpath += shared.compileClasspath
+        }
     }
 
     // Exercise the packaged distribution, including classes bundled from other modules.

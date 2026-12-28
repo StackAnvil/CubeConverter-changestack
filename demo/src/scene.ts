@@ -96,6 +96,7 @@ export interface Frame {
   item?: string;
   finished: boolean;
   hideItem: boolean;
+  heldItemScale: number;
   hurt: boolean;
   onFire: boolean;
   poses: Record<string, Float32Array[]>;
@@ -128,6 +129,7 @@ const factors: Record<string, T.BlendingDstFactor> = {
   Zero: T.ZeroFactor,
   One: T.OneFactor,
   SrcAlpha: T.SrcAlphaFactor,
+  SourceAlpha: T.SrcAlphaFactor,
   OneMinusSrcAlpha: T.OneMinusSrcAlphaFactor,
   DstAlpha: T.DstAlphaFactor,
   OneMinusDstAlpha: T.OneMinusDstAlphaFactor,
@@ -147,17 +149,97 @@ const depth: Record<string, T.DepthModes> = {
   Always: T.AlwaysDepth,
 };
 
+function previewTextures(manager: T.LoadingManager, limit: number) {
+  const resized = new WeakMap<ImageData, ImageData>();
+  return {
+    loader: new T.TextureLoader(manager),
+    fit(image: ImageData) {
+      const longest = Math.max(image.width, image.height);
+      if (longest <= limit) return image;
+      const cached = resized.get(image);
+      if (cached) return cached;
+      const width = Math.max(1, Math.floor((image.width * limit) / longest));
+      const height = Math.max(1, Math.floor((image.height * limit) / longest));
+      const scaled = new ImageData(width, height);
+      // Three.js only resizes DOM images. Copy nearest texels without premultiplying their RGB.
+      const source = new Uint32Array(image.data.buffer, image.data.byteOffset, image.width * image.height);
+      const target = new Uint32Array(scaled.data.buffer);
+      for (let y = 0; y < height; y++) {
+        const row = Math.floor(((y + 0.5) * image.height) / height) * image.width;
+        for (let x = 0; x < width; x++) {
+          const column = Math.floor(((x + 0.5) * image.width) / width);
+          target[y * width + x] = source[row + column];
+        }
+      }
+      resized.set(image, scaled);
+      return scaled;
+    },
+  };
+}
+
+type Emission = "full" | "cutout" | "only";
+
+function emission(defines?: string[]): Emission | undefined {
+  if (!defines?.includes("USE_EMISSIVE")) return;
+  if (defines.includes("USE_ONLY_EMISSIVE")) return "only";
+  return defines.includes("ALPHA_TEST") ? "cutout" : "full";
+}
+
+function applyEmission(material: Surface, mode: Emission) {
+  // Bedrock mixes unlit and lit colors in the output color space. Read the
+  // texture alpha before the renderer applies the tint and opaque output alpha.
+  if (mode === "only") material.defines = { ONLY_EMISSIVE: 1 };
+  if (mode === "cutout") material.defines = { EMISSIVE_CUTOUT: 1 };
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <alphatest_fragment>", `
+        float lightWeight = 1.0;
+        #ifdef USE_MAP
+          lightWeight = sampledDiffuseColor.a;
+          #ifdef USE_ALPHAMAP
+            lightWeight = texture2D(alphaMap, vAlphaMapUv).g;
+          #endif
+          #ifdef ONLY_EMISSIVE
+            if (lightWeight == 0.0 || lightWeight == 1.0) discard;
+          #elif defined(EMISSIVE_CUTOUT)
+            if (lightWeight == 0.0 && all(equal(sampledDiffuseColor.rgb, vec3(0.0)))) discard;
+          #endif
+        #endif
+      `)
+      .replace("#include <colorspace_fragment>", `
+        #include <colorspace_fragment>
+        gl_FragColor.rgb = mix(linearToOutputTexel(diffuseColor).rgb, gl_FragColor.rgb, lightWeight);
+      `);
+  };
+}
+
 function surface(
   preview: Preview,
   id: string,
   url: string | undefined,
   unlit: boolean,
   overlay: boolean,
-  ready: () => void,
+  textures: ReturnType<typeof previewTextures>,
 ) {
-  const flags = preview.materials[id];
+  const flags = preview.material(id);
   const features = [...(flags?.defines ?? []), ...(flags?.states ?? [])].join(" ").toLowerCase();
-  const map = url ? new T.TextureLoader().load(url, ready) : null;
+  const pixels = url && preview.pack.tgaPixels?.get(url);
+  let map: T.Texture | null = null;
+  if (pixels) {
+    map = new T.Texture(textures.fit(pixels));
+    map.needsUpdate = true;
+  } else if (url) {
+    map = textures.loader.load(url, (texture) => {
+      if (!preview.singleChannel?.has(url)) return;
+      // Share the source and UV animation. Opacity samples the uncorrected gray byte.
+      const opacity = texture.clone();
+      opacity.colorSpace = T.NoColorSpace;
+      opacity.offset = texture.offset;
+      opacity.repeat = texture.repeat;
+      material.alphaMap = opacity;
+      material.needsUpdate = true;
+    });
+  }
   if (map) {
     map.colorSpace = T.SRGBColorSpace;
     map.magFilter = map.minFilter = T.NearestFilter;
@@ -165,25 +247,41 @@ function surface(
   }
   const hints = flags ? features : id.toLowerCase();
   const custom = !!(flags?.blendSource || flags?.blendDestination);
-  const translucent = overlay || custom || /blending|translucent|alphablend/.test(hints);
+  const source = factors[flags?.blendSource ?? ""] ?? T.SrcAlphaFactor;
+  const blended = custom || /blending|translucent|alphablend/.test(hints);
+  const translucent = overlay || blended;
+  const cutout = flags?.defines.includes("ALPHA_TEST");
+  const mask = flags?.defines.includes("USE_COLOR_MASK") || flags?.defines.includes("MULTI_COLOR_TINT");
+  const emissive = emission(flags?.defines);
+  let alphaTest = translucent ? 0.001 : 0.1;
+  // A blended material can inherit ALPHA_TEST. Blending still uses samples below 128.
+  if (blended || emissive) alphaTest = 0;
+  else if (cutout && mask) alphaTest = 0.001;
+  else if (cutout) alphaTest = 0.5;
+  else if (flags && !overlay) alphaTest = 0;
   const Material =
-    unlit || /emissive|unlit/.test(hints) ? T.MeshBasicMaterial : T.MeshLambertMaterial;
+    unlit || hints.includes("unlit") || (!emissive && hints.includes("emissive"))
+      ? T.MeshBasicMaterial : T.MeshLambertMaterial;
   const material = new Material({
     map,
     transparent: translucent,
-    alphaTest: translucent ? 0.001 : 0.1,
+    alphaTest,
+    colorWrite: !features.includes("disablecolorwrite"),
     depthWrite: !translucent && !features.includes("disabledepthwrite"),
     side: /disableculling|double_side/.test(hints) ? T.DoubleSide : T.FrontSide,
     blending: custom ? T.CustomBlending : T.NormalBlending,
-    blendSrc: factors[flags?.blendSource ?? ""] ?? T.SrcAlphaFactor,
+    blendSrc: source,
+    // Source alpha weights RGB. Applying it to the canvas alpha again squares the opacity.
+    blendSrcAlpha: source === T.SrcAlphaFactor ? T.OneFactor : null,
     blendDst: factors[flags?.blendDestination ?? ""] ?? T.OneMinusSrcAlphaFactor,
     depthTest: !features.includes("disabledepthtest"),
     depthFunc: depth[flags?.depthFunction ?? ""] ?? T.LessEqualDepth,
     polygonOffset: true,
   });
+  if (emissive) applyEmission(material, emissive);
   material.userData.translucent = translucent;
   material.userData.depthWrite = material.depthWrite;
-  if (!flags && /glint|enchanted/.test(id) && material instanceof T.MeshLambertMaterial)
+  if (/glint|enchanted/.test(hints) && material instanceof T.MeshLambertMaterial)
     material.emissive.setHex(0x482066);
   return material;
 }
@@ -217,7 +315,12 @@ function shade(material: Surface, layer: Layer, frame: Frame) {
   }
 }
 
-function modelGroup(root: T.Group, preview: Preview, draw: () => void, unlit = false) {
+function modelGroup(
+  root: T.Group,
+  preview: Preview,
+  textures: ReturnType<typeof previewTextures>,
+  unlit = false,
+) {
   const overrides = new Map<string, string>();
   let signature = "",
     wire = false,
@@ -231,6 +334,7 @@ function modelGroup(root: T.Group, preview: Preview, draw: () => void, unlit = f
     root.clear();
     for (const { material } of surfaces.values()) {
       material.map?.dispose();
+      material.alphaMap?.dispose();
       material.dispose();
     }
     surfaces.clear();
@@ -240,13 +344,18 @@ function modelGroup(root: T.Group, preview: Preview, draw: () => void, unlit = f
   function build(layers: Layer[]) {
     clear();
     let order = 0;
+    const offsets = new Map<string, number[]>();
     layers.forEach((layer, l) => {
       const data = preview.scenes.find((s) => s.name === layer.geometry);
       if (!data) return;
+      const base = offsets.get(layer.geometry) ?? [];
+      offsets.set(layer.geometry, base);
       const paths = layer.textures.length ? layer.textures : [""];
       paths.forEach((path, pass) => {
         const texture = textureURL(preview.pack, path);
         if (pass > 0 && !texture) return;
+        // Each pass visits the same boxes and face groups in geometry order.
+        let group = 0;
         data.bones.forEach((bone, i) => {
           const node = new T.Group();
           node.matrixAutoUpdate = false;
@@ -273,7 +382,7 @@ function modelGroup(root: T.Group, preview: Preview, draw: () => void, unlit = f
                   face ?? texture ?? (path ? undefined : preview.fallback),
                   unlit || layer.unlit,
                   pass > 0 || l > 0,
-                  draw,
+                  textures,
                 );
                 material.wireframe = wire;
                 entry = { material, layer: l };
@@ -285,8 +394,12 @@ function modelGroup(root: T.Group, preview: Preview, draw: () => void, unlit = f
               );
               const priority = ++order;
               mesh.renderOrder = priority;
+              const offset = -Math.min(priority, 64) - pass - l;
+              if (entry.material.depthWrite) base[group] = offset;
+              const units = entry.material.depthFunc === T.EqualDepth ? base[group] ?? offset : offset;
+              group++;
               mesh.onBeforeRender = () => {
-                mesh.material.polygonOffsetUnits = -Math.min(priority, 64) - pass - l;
+                mesh.material.polygonOffsetUnits = units;
               };
               node.add(mesh);
             }
@@ -388,10 +501,23 @@ export function mount(canvas: HTMLCanvasElement, preview: Preview, initial: Fram
   const draw = () => {
     if (!disposed) renderer.render(scene, camera);
   };
-  const base = modelGroup(root, preview, draw);
+  // Track this canvas independently of other previews and any previous mount.
+  const loading = new T.LoadingManager(() => {
+    if (!disposed) canvas.setAttribute("aria-busy", "false");
+  }, draw);
+  loading.onStart = () => canvas.setAttribute("aria-busy", "true");
+  canvas.setAttribute("aria-busy", "false");
+  const textures = previewTextures(loading, renderer.capabilities.maxTextureSize);
+  const base = modelGroup(root, preview, textures);
   let attached: ReturnType<typeof modelGroup> | undefined;
   let grip = 0,
-    itemActive = true;
+    itemActive = true,
+    slot = "slot.weapon.mainhand";
+  const itemVisible = (frame: Frame) =>
+    itemActive &&
+    (slot === "slot.armor.head"
+      ? !preview.options.hideArmor && preview.options.enableAttachables !== false
+      : !frame.hideItem);
   const axes = new Map<string, T.AxesHelper>();
   const anchors = new Map<string, T.Matrix4>();
   const sounds = new Map<HTMLAudioElement, Preview>();
@@ -449,12 +575,12 @@ export function mount(canvas: HTMLCanvasElement, preview: Preview, initial: Fram
       marker.matrixWorldNeedsUpdate = true;
     }
     const transform = anchors.get(anchor);
-    equipment.visible = itemActive && !!transform && !frame.hideItem;
+    equipment.visible = !!transform && itemVisible(frame);
     if (transform) {
       equipment.matrix
         .copy(transform)
         .multiply(new T.Matrix4().makeRotationZ(angle))
-        .scale(new T.Vector3().setScalar(preview.options.heldItemScale))
+        .scale(new T.Vector3().setScalar(slot === "slot.weapon.mainhand" ? frame.heldItemScale : 1))
         .multiply(new T.Matrix4().makeTranslation(0, -grip, 0));
       equipment.matrixWorldNeedsUpdate = true;
     }
@@ -633,14 +759,15 @@ export function mount(canvas: HTMLCanvasElement, preview: Preview, initial: Fram
       sound = enable;
       if (!enable) stopSounds();
     },
-    equip(name: string, part?: Preview, offset = 0) {
+    equip(name: string, part?: Preview, offset = 0, itemSlot = "slot.weapon.mainhand") {
       if (itemPreview) effects(null, previousTime, itemPreview, itemAnchors);
       itemPreview = part;
       anchor = name;
       grip = offset;
+      slot = itemSlot;
       attached?.clear();
       attached = part
-        ? modelGroup(equipment, part, draw, preview.options.heldItemIgnoresLighting)
+        ? modelGroup(equipment, part, textures, preview.options.heldItemIgnoresLighting)
         : undefined;
       position(latest, base.update(latest));
       draw();
@@ -648,7 +775,7 @@ export function mount(canvas: HTMLCanvasElement, preview: Preview, initial: Fram
     item(frame: Frame) {
       itemActive = frame.item !== "";
       const layers = attached?.update(frame);
-      equipment.visible = itemActive && anchors.has(anchor) && !latest.hideItem;
+      equipment.visible = anchors.has(anchor) && itemVisible(latest);
       if (itemPreview && layers) {
         itemAnchors.clear();
         itemAnchors.set("", equipment.matrix);
@@ -674,6 +801,7 @@ export function mount(canvas: HTMLCanvasElement, preview: Preview, initial: Fram
     },
     dispose() {
       disposed = true;
+      canvas.removeAttribute("aria-busy");
       observer.disconnect();
       controls.dispose();
       renderer.resetState();

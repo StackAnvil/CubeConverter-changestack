@@ -55,4 +55,13 @@ class BoneTransformsTest {
         assertEquals(new GeometryBounds(2.5F, 3.5F, 4.5F, 6, 6.5F, 8.5F),
                 GeometryBounds.cubes(List.of(bone)).union(extra));
     }
+
+    @Test
+    void invertedAxesContributeBothCornersToTheBounds() {
+        var bone = new Bone("layer", Vec3.zero(), Vec3.zero());
+        var cube = new Cube(Vec3.zero(), new Vec3(5, 2, 1), new Vec3(-8, 1, 6), Vec3.zero(), false, null);
+        cube.setInflate(-2);
+        bone.getCubes().put(0, cube);
+        assertEquals(new GeometryBounds(-5, 1, 3, 7, 4, 5), GeometryBounds.cubes(List.of(bone)));
+    }
 }

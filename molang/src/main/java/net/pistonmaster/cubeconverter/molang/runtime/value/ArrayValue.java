@@ -46,7 +46,13 @@ public final class ArrayValue implements Value {
     }
 
     public @NotNull Value get(final Value index) {
-        return values[(int) index.getAsNumber()];
+        return get(index.getAsNumber());
+    }
+
+    /** Molang truncates indices, clamps negative values and wraps positive overflow. */
+    public @NotNull Value get(final float index) {
+        if (values.length == 0) return Value.nil();
+        return values[Math.max(0, (int) index) % values.length];
     }
 
     @Override

@@ -10,6 +10,7 @@ import net.pistonmaster.cubeconverter.resource.BlockEntry;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -43,11 +44,13 @@ class ValidationTest {
         assertThrows(CodecException.class, () -> BlockEntry.DOCUMENT.decode(input));
     }
 
-    @Test void canonicalScaleWinsOverAnAliasAndWritesOnlyTheCanonicalName() {
+    @Test void lowercaseScaleWinsInEitherOrderAndWritesOnlyTheCanonicalName() {
         var scale = Scale.CODEC.decode(JsonParser.parseString("""
-                {"scalex":"old","scaleX":"new","scaley":2}
+                {"scalex":"lower","scaleX":"upper","scaleY":4,"scaley":2,"scaleZ":3}
                 """));
-        assertEquals(JsonParser.parseString("{\"scaleX\":\"new\",\"scaleY\":\"2\"}"), Scale.CODEC.encode(scale));
+        assertEquals(JsonParser.parseString("""
+                {"scaleX":"lower","scaleY":"2","scaleZ":"3"}
+                """), Scale.CODEC.encode(scale));
     }
 
     @Test void distinguishesAbsentNullAndMalformedOptionalFields() {
@@ -61,6 +64,39 @@ class ValidationTest {
         assertNull(INT.nullable().decode(JsonNull.INSTANCE));
         assertEquals(JsonNull.INSTANCE, INT.nullable().encode(null));
         assertThrows(CodecException.class, () -> INT.withDefault(1).decode(JsonNull.INSTANCE));
+    }
+
+    @Test void filteredCollectionsKeepExplicitNullsInTheirOriginalPositions() {
+        var items = JsonParser.parseString("[null,42,{},-1]");
+        var objects = JsonParser.parseString("{\"first\":null,\"second\":42,\"last\":-1}");
+        var numbers = INT.nullable();
+        var expected = Arrays.asList(null, 42, -1);
+        assertAll(
+                () -> assertEquals(expected, numbers.listWhere(item -> !item.isJsonObject()).decode(items)),
+                () -> assertEquals(expected, numbers.entries((key, value) -> value).decode(objects)),
+                () -> assertEquals(expected, numbers.keyedEntries(STRING, (name, key, value) -> value).decode(objects)),
+                () -> assertEquals(expected, numbers.distinctBy(String::valueOf)
+                        .decode(JsonParser.parseString("[null,42,-1]"))),
+                () -> assertEquals(numbers.members().decode(JsonParser.parseString("{\"none\":null}")),
+                        numbers.singleOrMap(key -> null, 1).decode(new JsonPrimitive("none"))));
+    }
+
+    @Test void nullableEventsKeepTheirPositionWhenTimelinesAreSortedAndFlattened() {
+        var events = Timeline.events(BedrockCodecs.TIME, time -> INT.nullable(), 4, 3);
+        var values = events.decode(JsonParser.parseString("{\"3\":null,\"1\":[4,null],\"2\":5}"));
+        assertEquals(Arrays.asList(4, null, 5, null), values);
+        assertThrows(UnsupportedOperationException.class, () -> values.set(1, 0));
+    }
+
+    @Test void accumulatedReadsPassValidNullValuesToTheConstructor() {
+        record Data(String name, Integer count) {}
+        var reader = JsonDecoder.accumulating(STRING.optional("name"), INT.nullable().required("count"), Data::new);
+        assertEquals(new Data(null, 2), reader.decode(JsonParser.parseString("{\"count\":2}")).getOrThrow());
+        var explicit = reader.decode(JsonParser.parseString("{\"name\":\"demo\",\"count\":null}"));
+        assertEquals(new Data("demo", null), explicit.getOrThrow());
+        var invalid = reader.decode(JsonParser.parseString("{\"count\":false}"));
+        assertNull(invalid.value());
+        assertEquals("$.count", invalid.errors().get(0).path());
     }
 
     @Test void resolvesKeyCollisionsBeforeLosingTheOriginalSpelling() {

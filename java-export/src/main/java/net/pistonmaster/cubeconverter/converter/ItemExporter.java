@@ -5,15 +5,14 @@ import net.pistonmaster.cubeconverter.converter.ItemExportResult.Diagnostic;
 import net.pistonmaster.cubeconverter.converter.ItemExportResult.Issue;
 import net.pistonmaster.cubeconverter.geometry.ModelFit;
 import net.pistonmaster.cubeconverter.model.element.Bone;
-import net.pistonmaster.cubeconverter.model.element.BoneHierarchy;
 import net.pistonmaster.cubeconverter.model.element.BoneTransforms;
 import net.pistonmaster.cubeconverter.model.element.Cube;
 import net.pistonmaster.cubeconverter.model.impl.java.JavaItemModel;
 import net.pistonmaster.cubeconverter.util.element.Direction;
 import net.pistonmaster.cubeconverter.util.element.Vec3;
-import net.pistonmaster.cubeconverter.util.math.Pair;
 import net.pistonmaster.cubeconverter.util.math.matrix.MatrixUtil;
 import org.joml.Matrix4d;
+import org.joml.Matrix4f;
 import org.joml.Vector3d;
 
 import java.util.*;
@@ -28,16 +27,10 @@ public final class ItemExporter {
         var frame = GuiFrame.forGeometry(geometry);
         var bones = new HashMap<String, Bone>();
         for (var bone : geometry.bones()) bones.putIfAbsent(bone.getName(), bone);
-        final var hierarchy = new BoneHierarchy(bones);
         for (final Bone old : geometry.bones()) {
             final Bone parent = javaCopy(old, geometry);
 
-            final List<Pair<Vec3, Vec3>> rotations = new ArrayList<>();
-            for (var next : hierarchy.ancestorsInclusive(old)) {
-                rotations.add(new Pair<>(next.getPivot(), next.getRotation()));
-            }
-            Collections.reverse(rotations);
-            var pose = frame == null ? IDENTITY : BoneTransforms.javaPose(old, bones);
+            final var pose = BoneTransforms.javaPose(old, bones);
 
             PolygonExporter.append(parent, geometry.textureSize(), true);
             for (Map.Entry<Integer, Cube> entry : parent.getCubes().entrySet()) {
@@ -70,7 +63,13 @@ public final class ItemExporter {
                     position.set(-size.getX() / 2, -size.getY() / 2, -size.getZ() / 2);
                 }
                 final JavaItemModel model = JavaItemModel.withTexture(texture, geometry.textureSize());
-                model.defaultTransformation(MatrixUtil.toTransform(rotations, cube, offset, scale));
+                // Both the element and its transform use Java coordinates relative to (8, 0, 8).
+                final var pivot = cube.getPivot();
+                final var part = new Matrix4d(pose).translate(-pivot.getX(), pivot.getY(), pivot.getZ());
+                BoneTransforms.rotateJava(part, cube.getRotation())
+                        .translate(pivot.getX(), -pivot.getY(), -pivot.getZ())
+                        .translate(-offset.getX(), offset.getY(), offset.getZ()).scale(scale);
+                model.defaultTransformation(MatrixUtil.fromMatrix(new Matrix4f().set(part)));
                 cube.getRotation().set(0, 0, 0);
                 cube.getPivot().setX(-cube.getPivot().getX());
 
@@ -191,6 +190,7 @@ public final class ItemExporter {
         if (diagnostics != null && factor < 1) diagnostics.add(new Diagnostic(Issue.MODEL_SCALED, null, null));
         scale(model, factor);
         copyDisplay(geometry, model, frame, factor, diagnostics);
+        model.compensateFit(factor, frame != null && frame.hasExtent());
         return model;
     }
 
@@ -238,8 +238,6 @@ public final class ItemExporter {
     }
 
     private static void scale(final JavaItemModel model, final float scale) {
-        model.scale(1 / scale);
-
         for (final Bone parent : model.bones()) {
             for (Map.Entry<Integer, Cube> entry : parent.getCubes().entrySet()) {
                 scale(entry.getValue(), scale);

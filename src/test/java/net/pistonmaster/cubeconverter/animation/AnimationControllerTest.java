@@ -40,6 +40,49 @@ class AnimationControllerTest {
     }
 
     @Test
+    void statesMayOmitAnimationsAndVariablesButCannotDeclareEmptyGroups() {
+        var decoder = AnimationController.decoder(1, 1);
+        assertDoesNotThrow(() -> decoder.decode(JsonParser.parseString("""
+                {"states":{"idle":{"transitions":[],"on_entry":[]}}}
+                """)));
+        var emptyAnimations = JsonParser.parseString("""
+                {"states":{"idle":{"animations":[]}}}
+                """);
+        var emptyVariables = JsonParser.parseString("""
+                {"states":{"idle":{"variables":{}}}}
+                """);
+        var emptyCurve = JsonParser.parseString("""
+                {"states":{"idle":{"variables":{"speed":{"input":4,"remap_curve":{}}}}}}
+                """);
+        assertEquals("$.states.idle.variables.speed.remap_curve",
+                assertThrows(CodecException.class, () -> decoder.decode(emptyCurve)).diagnostic().path());
+        assertEquals("$.states.idle.animations",
+                assertThrows(CodecException.class, () -> decoder.decode(emptyAnimations)).diagnostic().path());
+        assertEquals("$.states.idle.variables",
+                assertThrows(CodecException.class, () -> decoder.decode(emptyVariables)).diagnostic().path());
+    }
+
+    @Test
+    void remapCurvesNeedAnInput() {
+        var doc = JsonParser.parseString("""
+                {"states":{"idle":{"variables":{"speed":{"remap_curve":{"0":7,"1":4}}}}}}
+                """);
+        assertEquals("$.states.idle.variables.speed.input", assertThrows(CodecException.class,
+                () -> AnimationController.decoder(1, 0).decode(doc)).diagnostic().path());
+    }
+
+    @Test
+    void remappedValuesKeepThePrecisionUsedByControllerTransitions() {
+        var doc = JsonParser.parseString("""
+                {"states":{"idle":{"variables":{"speed":{"input":"q.speed","remap_curve":{"0":0,"10":10}}}}}}
+                """);
+        var state = AnimationController.decoder(1, 0).decode(doc).states().get("idle");
+        var speed = state.variables().get("speed");
+        assertEquals(Math.nextDown(4F), speed.remap(4));
+        assertEquals(7, speed.remap(7));
+    }
+
+    @Test
     void reportsAnExcessiveBlendOnItsState() {
         var source = JsonParser.parseString("""
                 {"states":{"idle":{"blend_transition":601}}}
@@ -50,19 +93,36 @@ class AnimationControllerTest {
     }
 
     @Test
-    void keepsTransitionPriorityAndSortsNumericRemapPoints() {
+    void keepsTransitionPriorityAndReadsRemapKeysInTextOrder() {
         var json = JsonParser.parseString("""
                 {"states":{"walk":{},"idle":{"transitions":[{"walk":"q.speed"},{"idle":1}],
                  "animations":["look",{"walk":"v.speed"}],
-                 "variables":{"speed":{"input":"q.speed","remap_curve":{"10":1,"2":0}}}}}}
+                 "variables":{"speed":{"input":"q.speed","remap_curve":{"2":0,"10":1}},
+                             "phase":{"input":"q.phase","remap_curve":{"10":10,"2":8,"0":0}}}}}}
                 """).getAsJsonObject();
         var controller = AnimationController.read(json, 2, 2);
         assertEquals("idle", controller.initial());
         var idle = controller.states().get("idle");
         assertEquals("walk", idle.transitions().get(0).target());
-        assertEquals(.5F, idle.variables().get("speed").remap(6));
+        assertEquals(1, idle.variables().get("speed").remap(6));
+        assertEquals(0, idle.variables().get("speed").remap(12));
+        assertEquals(5, idle.variables().get("phase").remap(5));
+        assertEquals(8, idle.variables().get("phase").remap(12));
         assertEquals(new Expression.Script("v.speed"), idle.animations().get(1).weight());
         json.getAsJsonObject("states").remove("walk");
         assertThrows(IllegalArgumentException.class, () -> AnimationController.read(json, 2, 2));
+    }
+
+    @Test
+    void transitionsChooseTheFirstMatchingStateInNameOrderButInitialStateIsExact() {
+        var controller = AnimationController.decoder(5, 2).decode(JsonParser.parseString("""
+                {"initial_state":"IDLE","states":{
+                  "default":{"transitions":[{"walk":1},{"sWiM":0}]},
+                  "idle":{},"walk":{},"WALK":{},"Swim":{}}}
+                """));
+        assertEquals("Swim", controller.initial());
+        var transitions = controller.states().get("default").transitions();
+        assertEquals("WALK", transitions.get(0).target());
+        assertEquals("Swim", transitions.get(1).target());
     }
 }

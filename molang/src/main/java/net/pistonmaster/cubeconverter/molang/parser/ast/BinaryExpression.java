@@ -170,13 +170,14 @@ public final class BinaryExpression implements Expression {
         ADD("+", 900),
         SUB("-", 900),
         MUL("*", 1000),
-        DIV("/", 1000),
+        DIV("/", 1050),
         ARROW("->", 2000),
         NULL_COALESCE("??", 2),
         ASSIGN("=", 1),
         CONDITIONAL("?", 1),
         EQ("==", 500),
-        NEQ("!=", 500);
+        NEQ("!=", 500),
+        DIV_ABS("/", 1050);
 
         private final String string;
         private final int precedence;

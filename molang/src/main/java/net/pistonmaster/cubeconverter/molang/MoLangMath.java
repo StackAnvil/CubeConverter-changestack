@@ -37,10 +37,9 @@ public final class MoLangMath {
 
     private static final float PI = (float) Math.PI;
     private static final float TAU = 2F * PI;
-    /**
-     * The library's pure float functions under the names its math binding registers. The library binds them through
-     * reflection, so the extension defines them over the same methods.
-     */
+    static final String RUNTIME_MOD = "\0runtime_mod";
+    static final String RUNTIME_COPY_SIGN = "\0runtime_copy_sign";
+
     private static final Map<String, Numeric> LIBRARY = Map.ofEntries(
             Map.entry("abs", new Numeric(1, (value, ignoredSecond, ignoredThird) -> Math.abs(value))),
             Map.entry("acos", new Numeric(1, (value, ignoredSecond, ignoredThird) -> MochaMath.acos(value))),
@@ -55,8 +54,8 @@ public final class MoLangMath {
             Map.entry("hermite_blend", new Numeric(1, (value, ignoredSecond, ignoredThird) -> MochaMath.hermiteBlend(value))),
             Map.entry("lerp", new Numeric(3, MochaMath::lerp)),
             Map.entry("ln", new Numeric(1, (value, ignoredSecond, ignoredThird) -> MochaMath.log(value))),
-            Map.entry("max", new Numeric(2, (first, second, ignored) -> Math.max(first, second))),
-            Map.entry("min", new Numeric(2, (first, second, ignored) -> Math.min(first, second))),
+            Map.entry("max", new Numeric(2, (first, second, ignored) -> MochaMath.max(first, second))),
+            Map.entry("min", new Numeric(2, (first, second, ignored) -> MochaMath.min(first, second))),
             Map.entry("mod", new Numeric(2, (value, divisor, ignored) -> MochaMath.mod(value, divisor))),
             Map.entry("pow", new Numeric(2, (base, exponent, ignored) -> MochaMath.pow(base, exponent))),
             Map.entry("round", new Numeric(1, (value, ignoredSecond, ignoredThird) -> MochaMath.round(value))),
@@ -99,7 +98,8 @@ public final class MoLangMath {
         final Map<String, Numeric> functions = new HashMap<>(LIBRARY);
         functions.put("min_angle", new Numeric(1, (angle, ignoredSecond, ignoredThird) -> minAngle(angle)));
         functions.put("lerprotate", new Numeric(3, MoLangMath::lerpRotate));
-        // Native 1.26.60.5 results that differ from the library, measured with BDS 1.26.66.1 behavior pack probes.
+        functions.put(RUNTIME_MOD, new Numeric(2, (value, divisor, ignored) -> divisor == 0F ? 0F : value % divisor));
+        functions.put(RUNTIME_COPY_SIGN, new Numeric(2, (value, sign, ignored) -> MochaMath.copySign(value, sign + 0F)));
         functions.put("sign", new Numeric(1, (value, ignoredSecond, ignoredThird) -> sign(value)));
         functions.put("clamp", new Numeric(3, MoLangMath::clamp));
         for (final Operation operation : Operation.values()) {
@@ -116,24 +116,11 @@ public final class MoLangMath {
             final float third = numeric.arity() > 2 ? arguments.next().eval().getAsNumber() : 0F;
             return NumberValue.of(numeric.body().apply(first, second, third));
         }, true)));
-        functions.put("die_roll", ObjectProperty.property((Function<Object>) (ignoredContext, arguments) -> {
-            final float count = arguments.next().eval().getAsNumber();
-            final float low = arguments.next().eval().getAsNumber();
-            final float high = arguments.next().eval().getAsNumber();
-            float total = 0F;
-            for (int i = 0; i < (int) count; i++) {
-                total += low + ThreadLocalRandom.current().nextFloat() * (high - low);
-            }
-            return NumberValue.of(total);
-        }, false));
-        functions.put("random_integer", ObjectProperty.property((Function<Object>) (ignoredContext, arguments) -> {
-            final float first = arguments.next().eval().getAsNumber();
-            final float second = arguments.next().eval().getAsNumber();
-            final float low = Math.min(first, second);
-            final float high = Math.max(first, second);
-            return NumberValue.of(randomInteger(low, high,
-                    ThreadLocalRandom.current().nextLong((long) Math.floor(low), (long) Math.ceil(high) + 1L)));
-        }, false));
+        functions.put("die_roll", ObjectProperty.property((Function<Object>) (ignoredContext, arguments) ->
+                NumberValue.of(MochaMath.dieRoll(arguments.next().eval().getAsNumber(),
+                        arguments.next().eval().getAsNumber(), arguments.next().eval().getAsNumber())), false));
+        functions.put("random_integer", ObjectProperty.property((Function<Object>) (ignoredContext, arguments) ->
+                NumberValue.of(randomInteger(arguments.next().eval().getAsNumber(), arguments.next().eval().getAsNumber())), false));
         return Map.copyOf(functions);
     }
 
@@ -142,9 +129,24 @@ public final class MoLangMath {
         return value < 0F ? -1F : 1F;
     }
 
-    /** Native math.clamp applies the maximum last, so an inverted range answers the maximum. */
+    /** Test the upper bound first. This order matters when the bounds are reversed. */
     public static float clamp(final float value, final float min, final float max) {
-        return Math.min(Math.max(value, min), max);
+        return value > max ? max : MochaMath.max(value, min);
+    }
+
+    public static float randomInteger(final float first, final float second) {
+        if (first == second) return first;
+        if (!Float.isFinite(first) || !Float.isFinite(second)) return Float.NaN;
+        final float low = Math.min(first, second);
+        final float high = Math.max(first, second);
+        // Keep the inclusive endpoint representable even when the float bounds exceed the range of a long.
+        final double lower = Math.floor(low);
+        final double upper = Math.ceil(high);
+        final ThreadLocalRandom random = ThreadLocalRandom.current();
+        if (lower >= -0x1p63 && upper < 0x1p63) {
+            return randomInteger(low, high, random.nextLong((long) lower, (long) upper + 1L));
+        }
+        return clamp((float) Math.floor(random.nextDouble(lower, upper + 1D)), low, high);
     }
 
     /**
@@ -339,6 +341,11 @@ public final class MoLangMath {
 
     private static float elasticSine(final float phase) {
         return sine((phase - .075F) * TAU / .3F);
+    }
+
+    /** Bedrock treats a divisor strictly below float epsilon in magnitude as zero. */
+    public static float divide(final float dividend, final float divisor) {
+        return Math.abs(divisor) < 0x1p-23F ? 0F : dividend / divisor;
     }
 
     /** A pure math function over floats. Absent arguments read as zero and extra arguments are not evaluated. */

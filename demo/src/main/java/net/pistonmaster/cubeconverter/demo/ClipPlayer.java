@@ -24,7 +24,7 @@ final class ClipPlayer {
         finished = false;
     }
 
-    void play(float delta, float weight, Viewer.Pose pose) {
+    float play(float delta, float weight, Viewer.Pose pose) {
         var timing = clip.timing();
         viewer.query("delta_time", delta);
         boolean active = clock.advance(delta, () -> engine.value(timing.startDelay()), (previous, elapsed) -> {
@@ -37,9 +37,9 @@ final class ClipPlayer {
         }, (from, to) -> viewer.events(clip.events(), from, to));
         viewer.query("delta_time", delta);
         finished = clock.completed();
-        if (!active) return;
         float time = clock.time();
         viewer.query("anim_time", time);
-        pose.apply(clip, time, weight * engine.value(timing.weight()));
+        if (active) pose.apply(clip, time, weight * engine.value(timing.weight()));
+        return time;
     }
 }

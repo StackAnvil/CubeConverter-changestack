@@ -8,6 +8,7 @@ import net.pistonmaster.cubeconverter.codec.JsonCodec;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
 import net.pistonmaster.cubeconverter.data.bedrock.controller.BedrockRenderController;
+import net.pistonmaster.cubeconverter.resource.BedrockNames;
 import net.pistonmaster.cubeconverter.resource.PackJson;
 
 import java.util.ArrayList;
@@ -22,7 +23,7 @@ public class BedrockControllerParser {
         var result = new ArrayList<BedrockRenderController>();
         for (String identifier : input.object().keySet()) {
             var value = input.field(identifier);
-            if (identifier.startsWith("controller.render") && value.value() instanceof JsonObject)
+            if (BedrockNames.lowercase(identifier).startsWith("controller.render") && value.value() instanceof JsonObject)
                 result.add(controller(identifier, value));
         }
         return List.copyOf(result);

@@ -18,6 +18,7 @@
 package net.pistonmaster.cubeconverter.resource;
 
 import com.google.gson.JsonObject;
+import net.pistonmaster.cubeconverter.codec.FormatVersion;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.codec.JsonInput;
 
@@ -25,12 +26,35 @@ import java.util.Map;
 
 import static net.pistonmaster.cubeconverter.codec.JsonCodecs.*;
 
-/** Authored client biome. Version selection and legacy pack layering belong to the caller. */
-public record ClientBiome(String identifier, JsonObject components) {
+/** Keep authored components intact and interpret them using their document's format version. */
+public record ClientBiome(String identifier, JsonObject components, FormatVersion formatVersion) {
+    private static final FormatVersion V1_21_70 = new FormatVersion(1, 21, 70);
+    private static final FormatVersion V1_21_100 = new FormatVersion(1, 21, 100);
+    private static final FormatVersion V1_21_110 = new FormatVersion(1, 21, 110);
+    private static final FormatVersion V1_21_120 = new FormatVersion(1, 21, 120);
+    private static final FormatVersion V1_21_130 = new FormatVersion(1, 21, 130);
+
+    /** Host-provided components without a version use the current schema. */
+    public ClientBiome(String identifier, JsonObject components) {
+        this(identifier, components, null);
+    }
+
+    private boolean supports(FormatVersion since) {
+        return formatVersion == null || formatVersion.compareTo(since) >= 0;
+    }
+
     public static final JsonDecoder<ClientBiome> DECODER = JsonDecoder.of(input -> {
         var biome = input.field("minecraft:client_biome");
-        return new ClientBiome(biome.field("description").get("identifier", STRING),
-                biome.get("components", JsonInput::object, new JsonObject()));
+        var version = input.get("format_version", BedrockCodecs.FORMAT_VERSION, input.context().formatVersion());
+        var components = version == null ? biome.objectOrEmpty("components") : biome.field("components");
+        var result = new ClientBiome(biome.field("description").get("identifier", STRING), components.object(), version);
+        // Reject malformed sound overrides before a resource index selects this file.
+        if (components.has("minecraft:ambient_sounds")) {
+            var sounds = components.field("minecraft:ambient_sounds");
+            result.ambience(sounds, false);
+            if (result.supports(V1_21_120)) result.ambience(sounds, true);
+        }
+        return result;
     });
 
     public static ClientBiome read(JsonObject document) { return DECODER.decode(document); }
@@ -50,35 +74,50 @@ public record ClientBiome(String identifier, JsonObject components) {
     public record Vegetation(BedrockCodecs.Color color, String colorMap, boolean shaded) {}
     public record Precipitation(float ash, float whiteAsh, float redSpores, float blueSpores) {}
 
-    private static final JsonDecoder<Addition> ADDITION = in -> new Addition(in.get("asset", STRING),
+    private static final JsonDecoder<Addition> ADDITION = in -> new Addition(in.get("asset", STRING.nonEmpty()),
             in.get("chance", FLOAT.range(0F, 1F)));
 
     public Ambience ambience(boolean underwater) {
-        var sounds = component("minecraft:ambient_sounds");
-        String prefix = underwater ? "underwater_" : "";
-        return new Ambience(sounds.text(prefix + "loop"), sounds.text(prefix + "mood"),
-                sounds.get(prefix + "addition", ADDITION, null));
+        return ambience(component("minecraft:ambient_sounds"), underwater);
+    }
+
+    private Ambience ambience(JsonInput sounds, boolean underwater) {
+        boolean separate = supports(V1_21_120);
+        String prefix = underwater && separate ? "underwater_" : "";
+        Addition addition;
+        if (separate) {
+            addition = sounds.get(prefix + "addition", ADDITION, null);
+        } else {
+            String asset = sounds.get("addition", STRING, "");
+            addition = asset.isEmpty() ? null : new Addition(asset, 0.0111F);
+        }
+        return new Ambience(sounds.get(prefix + "loop", STRING, null), sounds.get(prefix + "mood", STRING, null), addition);
     }
 
     public Music music() {
         var music = component("minecraft:biome_music");
-        return new Music(music.text("music_definition"), music.get("volume_multiplier", FLOAT.range(0F, 1F), null),
-                music.get("underwater_music", BOOLEAN, false));
+        return new Music(supports(V1_21_70) ? music.text("music_definition") : null,
+                music.get("volume_multiplier", FLOAT.range(0F, 1F), null),
+                supports(V1_21_110) && music.get("underwater_music", BOOLEAN, false));
     }
 
     public Vegetation grass() { return vegetation("minecraft:grass_appearance"); }
     public Vegetation foliage() { return vegetation("minecraft:foliage_appearance"); }
-    public Vegetation dryFoliage() { return vegetation("minecraft:dry_foliage_color"); }
+    public Vegetation dryFoliage() {
+        return supports(V1_21_70) ? vegetation("minecraft:dry_foliage_color") : new Vegetation(null, null, false);
+    }
 
     private Vegetation vegetation(String name) {
         var value = component(name);
-        boolean shaded = value.get("grass_is_shaded", BOOLEAN, false);
+        boolean shaded = name.equals("minecraft:grass_appearance") && supports(V1_21_100)
+                && value.get("grass_is_shaded", BOOLEAN, false);
         if (value.raw("color") instanceof JsonObject)
             return new Vegetation(null, value.field("color").get("color_map", STRING), shaded);
         return new Vegetation(value.get("color", BedrockCodecs.COLOR_255, null), null, shaded);
     }
 
     public Precipitation precipitation() {
+        if (!supports(V1_21_110)) return new Precipitation(0F, 0F, 0F, 0F);
         var value = component("minecraft:precipitation");
         if (value.object().keySet().stream().filter(key -> switch (key) {
             case "ash", "white_ash", "red_spores", "blue_spores" -> true;
@@ -88,12 +127,14 @@ public record ClientBiome(String identifier, JsonObject components) {
                 value.get("red_spores", FLOAT, 0F), value.get("blue_spores", FLOAT, 0F));
     }
 
-    private String reference(String name) { return component("minecraft:" + name).text(name); }
+    private String reference(String name) {
+        return supports(V1_21_70) ? component("minecraft:" + name).text(name) : null;
+    }
     public String atmosphereIdentifier() { return reference("atmosphere_identifier"); }
     public String lightingIdentifier() { return reference("lighting_identifier"); }
     public String waterIdentifier() { return reference("water_identifier"); }
     public String colorGradingIdentifier() { return reference("color_grading_identifier"); }
-    public String cubemapIdentifier() { return reference("cubemap_identifier"); }
+    public String cubemapIdentifier() { return supports(V1_21_130) ? reference("cubemap_identifier") : null; }
 
     public record Legacy(JsonObject source) {
         public String fogIdentifier() { return JsonInput.root(source).text("fog_identifier"); }

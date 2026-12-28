@@ -15,7 +15,7 @@ public record PackAnimations(ResourceIndex<AnimationClip> clips, ResourceIndex<A
 
     public AnimationGraph<AnimationController, AnimationClip, RuntimeException> bind(Map<String, String> aliases) {
         return new AnimationGraph<>(aliases) {
-            protected boolean isController(String name) { return controllers.names().contains(name); }
+            protected boolean isController(String name) { return controllers.contains(name); }
             protected AnimationController controller(String name) { return controllers.get(name); }
             protected AnimationClip clip(String name) { return clips.get(name); }
             protected Iterable<String> references(AnimationController controller) {

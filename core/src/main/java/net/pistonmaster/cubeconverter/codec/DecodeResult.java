@@ -24,11 +24,12 @@ public record DecodeResult<T>(T value, List<Diagnostic> diagnostics) {
         return diagnostics.stream().noneMatch(d -> d.severity() == Diagnostic.Severity.ERROR);
     }
 
-    /** Combine independent reads, retaining diagnostics from both even when a value is missing. */
+    /** Combine independent reads. A successful nullable read contributes its null to the join. */
     public <U, R> DecodeResult<R> combine(DecodeResult<U> other, BiFunction<T, U, R> join) {
         var issues = new ArrayList<>(diagnostics);
         issues.addAll(other.diagnostics);
-        return new DecodeResult<>(value == null || other.value == null ? null : join.apply(value, other.value), issues);
+        boolean missing = (value == null && !successful()) || (other.value == null && !other.successful());
+        return new DecodeResult<>(missing ? null : join.apply(value, other.value), issues);
     }
 
     public T getOrThrow() {

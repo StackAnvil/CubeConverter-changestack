@@ -23,11 +23,50 @@
  */
 package net.pistonmaster.cubeconverter.molang.runtime.value;
 
-public final class JavaValue implements Value {
-    private final Object value;
+import net.pistonmaster.cubeconverter.molang.runtime.Scope;
 
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/** An entity reference for the Molang arrow operator. A null reference skips the right operand. */
+public final class JavaValue implements Value {
+    private static final ObjectValue PRIVATE = name -> null;
+    private final Object value;
+    private final ObjectValue variables;
+
+    /** Pass an opaque entity to host query callbacks without exposing the caller's variables. */
     public JavaValue(Object value) {
         this.value = value;
+        this.variables = PRIVATE;
+    }
+
+    /**
+     * Reference an actor's queries and the variables marked public in its scripts.variables map.
+     * The declaration set is fixed, but each read observes the actor's current value.
+     */
+    public JavaValue(final Scope actor, final Map<String, String> declarations) {
+        this.value = actor;
+        final Set<String> names = new HashSet<>();
+        for (final var entry : declarations.entrySet()) {
+            final String key = entry.getKey();
+            // Bedrock rejects the whole table on a bad entry. Private variables are omitted.
+            if (!key.startsWith("variable.") || !"public".equals(entry.getValue())) {
+                this.variables = PRIVATE;
+                return;
+            }
+            names.add(key.substring("variable.".length()).toLowerCase(Locale.ROOT));
+        }
+        this.variables = name -> {
+            if (!names.contains(name.toLowerCase(Locale.ROOT))) return null;
+            return actor.get("variable") instanceof ObjectValue variables ? variables.getProperty(name) : null;
+        };
+    }
+
+    /** The target's read-only variable binding. */
+    public ObjectValue variables() {
+        return this.variables;
     }
 
     public Object value() {

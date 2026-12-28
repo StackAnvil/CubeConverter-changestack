@@ -54,7 +54,7 @@ public final class BoneMaterials {
             if (patternIndex < pattern.length() && pattern.charAt(patternIndex) == '*') {
                 star = patternIndex++;
                 retry = boneIndex;
-            } else if (patternIndex < pattern.length() && pattern.charAt(patternIndex) == bone.charAt(boneIndex)) {
+            } else if (pattern.regionMatches(true, patternIndex, bone, boneIndex, 1)) {
                 patternIndex++;
                 boneIndex++;
             } else if (star != -1) {

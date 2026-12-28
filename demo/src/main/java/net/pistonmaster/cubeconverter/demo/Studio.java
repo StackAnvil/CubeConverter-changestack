@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import net.pistonmaster.cubeconverter.animation.Expression.Constant;
 import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.molang.MoLangEngine;
 import net.pistonmaster.cubeconverter.molang.MoLangParser;
@@ -18,6 +19,7 @@ import net.pistonmaster.cubeconverter.molang.parser.ast.UnaryExpression;
 import net.pistonmaster.cubeconverter.molang.runtime.Scope;
 import net.pistonmaster.cubeconverter.molang.runtime.value.MutableObjectBinding;
 import net.pistonmaster.cubeconverter.molang.runtime.value.Value;
+import net.pistonmaster.cubeconverter.particle.ParticleComponents;
 import net.pistonmaster.cubeconverter.resource.LanguageTable;
 import net.pistonmaster.cubeconverter.resource.PackFiles;
 import net.pistonmaster.cubeconverter.resource.PackResources;
@@ -197,6 +199,26 @@ public final class Studio {
     public static String translate(String table, String key, String arguments) {
         return new LanguageTable(JsonCodecs.STRING.map().decode(JsonParser.parseString(table)))
                 .translate(key, JsonCodecs.TEXT.list().decode(JsonParser.parseString(arguments)));
+    }
+
+    @JSExport
+    public static String particleColors(String color) {
+        var tint = ParticleComponents.Tint.DECODER.tryDecode(JsonParser.parseString(color)).value();
+        var result = new JsonArray();
+        if (tint == null) return result.toString();
+        for (var stop : tint.stops()) {
+            var channels = new JsonArray();
+            for (var channel : stop.color()) {
+                if (channel instanceof Constant constant) channels.add(Math.max(0F, Math.min(1F, constant.value())));
+            }
+            // Keep each interval in place even when its color needs a runtime expression.
+            if (channels.size() != 4) {
+                channels = new JsonArray();
+                for (int i = 0; i < 4; i++) channels.add(1);
+            }
+            result.add(channels);
+        }
+        return result.toString();
     }
 
     @JSExport

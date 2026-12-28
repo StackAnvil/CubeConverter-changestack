@@ -2,6 +2,7 @@ package net.pistonmaster.cubeconverter.model.element;
 
 import com.google.gson.JsonObject;
 import net.pistonmaster.cubeconverter.codec.JsonCodec;
+import net.pistonmaster.cubeconverter.codec.JsonInput;
 import net.pistonmaster.cubeconverter.codec.JsonOutput;
 import net.pistonmaster.cubeconverter.util.element.Vec3;
 import org.joml.Matrix4f;
@@ -28,6 +29,52 @@ public record ItemDisplayTransform(Vec3 rotation, Vec3 translation, Vec3 scale,
 
     public static ItemDisplayTransform parse(JsonObject fields) { return CODEC.decode(fields); }
     public JsonObject toBedrock() { return CODEC.encode(this).getAsJsonObject(); }
+
+    public ItemDisplayTransform copy() {
+        return new ItemDisplayTransform(rotation.clone(), translation.clone(), scale.clone(),
+                rotationPivot.clone(), scalePivot.clone(), fitToFrame);
+    }
+
+    /** Return fresh vectors so that an edit cannot affect another display or model. */
+    public static ItemDisplayTransform defaults(String context) {
+        return switch (context) {
+            case "gui" -> preset(0, 30, 45, .625F);
+            case "firstperson_righthand" -> preset(0, 0, 45, .4F);
+            case "firstperson_lefthand" -> preset(0, 0, -135, .4F);
+            case "thirdperson_righthand", "thirdperson_lefthand" -> preset(2.5F, 70, 45, .375F);
+            case "ground" -> preset(3, 0, 0, .25F);
+            case "fixed", "shelf" -> preset(0, 0, 0, .5F);
+            case "embedded" -> preset(0, 0, 0, .75F);
+            default -> preset(0, 0, 0, 1);
+        };
+    }
+
+    private static ItemDisplayTransform preset(float height, float pitch, float yaw, float size) {
+        return new ItemDisplayTransform(new Vec3(pitch, yaw, 0), new Vec3(0, height, 0),
+                new Vec3(size, size, size), Vec3.zero(), Vec3.zero());
+    }
+
+    /** Bedrock initializes each display first, then replaces complete vectors independently. */
+    public static ItemDisplayTransform fromBedrock(String context, JsonInput input) {
+        var base = defaults(context);
+        return new ItemDisplayTransform(vector(input, "rotation", -360, 360, base.rotation),
+                vector(input, "translation", -80, 80, base.translation),
+                vector(input, "scale", 0, 4, base.scale),
+                vector(input, "rotation_pivot", -80, 80, base.rotationPivot),
+                vector(input, "scale_pivot", -80, 80, base.scalePivot),
+                input.get("fit_to_frame", BOOLEAN, null));
+    }
+
+    private static Vec3 vector(JsonInput input, String key, float min, float max, Vec3 fallback) {
+        if (!input.has(key)) return fallback;
+        var vector = input.get(key, VEC3);
+        if (vector.getX() < min || vector.getX() > max || vector.getY() < min || vector.getY() > max
+                || vector.getZ() < min || vector.getZ() > max) {
+            input.field(key).warn("Display vector outside [" + min + ", " + max + "], using the context default");
+            return fallback;
+        }
+        return vector;
+    }
 
     public JsonObject toJava() {
         // Java has no separate pivots. Fold their contribution into translation in model units.

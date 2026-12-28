@@ -33,7 +33,8 @@ public final class NumberValue implements Value {
     private final float value;
 
     private NumberValue(final float value) {
-        this.value = normalize(value);
+        // Preserve domain errors inside an expression. The client clears them at variable stores.
+        this.value = value;
     }
 
     public static @NotNull NumberValue of(final double value) {
@@ -42,7 +43,7 @@ public final class NumberValue implements Value {
 
     public static @NotNull NumberValue of(final float value) {
         if (value == ONE.value()) return ONE;
-        if (value == ZERO.value()) return ZERO;
+        if (Float.floatToRawIntBits(value) == 0) return ZERO;
         return new NumberValue(value);
     }
 

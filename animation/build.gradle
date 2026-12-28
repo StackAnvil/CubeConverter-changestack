@@ -4,5 +4,6 @@ description = 'Animation tracks, sampling and actor playback'
 
 dependencies {
     api project(':molang-api')
+    implementation project(':resources')
     api 'org.joml:joml:1.10.9'
 }

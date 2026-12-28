@@ -5,8 +5,10 @@ import com.google.gson.JsonPrimitive;
 import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 import net.pistonmaster.cubeconverter.resource.BedrockCodecs;
+import net.pistonmaster.cubeconverter.resource.BedrockNames;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -26,8 +28,11 @@ public record AnimationController(String initial, Map<String, State> states) imp
         if (value <= left.input) return left.output;
         for (int i = 1; i < curve.size(); i++) {
             Point right = curve.get(i);
-            if (value <= right.input)
-                return left.output + (right.output - left.output) * (value - left.input) / (right.input - left.input);
+            if (value <= right.input) {
+                // Computing the distance from the upper key matters for exact Molang comparisons.
+                float remaining = (right.input - value) / (right.input - left.input);
+                return remaining * left.output + (1 - remaining) * right.output;
+            }
             left = right;
         }
         return left.output;
@@ -46,8 +51,11 @@ public record AnimationController(String initial, Map<String, State> states) imp
         }
 
         public float outgoingWeight(float elapsed) {
-            if (elapsed >= seconds) return 0;
-            return curve.isEmpty() ? 1 - elapsed / seconds : interpolate(curve, elapsed);
+            if (curve.isEmpty()) return elapsed >= seconds ? 0 : 1 - elapsed / seconds;
+            // Blend curves start at full weight unless a key at zero overrides it.
+            Point first = curve.get(0);
+            if (elapsed < first.input) return 1 + (first.output - 1) * (elapsed / first.input);
+            return interpolate(curve, elapsed);
         }
     }
 
@@ -82,13 +90,21 @@ public record AnimationController(String initial, Map<String, State> states) imp
     private static final JsonDecoder<Expression> WEIGHT = JsonCodecs.BOOLEAN
             .<Expression>map(flag -> new Expression.Constant(flag ? 1 : 0))
             .when(value -> value instanceof JsonPrimitive p && p.isBoolean(), ExpressionReader.CODEC);
-    private static final JsonDecoder<Map<Float, Float>> CURVE = JsonCodecs.NUMBER.sortedKeys(
-            BedrockCodecs.FLOAT_KEY.normalized(key -> key == 0 ? 0F : key), JsonDecoder.Duplicate.REJECT);
-    private static final JsonDecoder<Variable> VARIABLE = in -> {
-        var points = in.get("remap_curve", CURVE, Map.of()).entrySet().stream()
-                .map(entry -> new Point(entry.getKey(), entry.getValue())).toList();
-        return new Variable(in.get("input", ExpressionReader.CODEC, new Expression.Constant(0)), points);
+    private static final JsonDecoder<Float> REMAP_KEY = BedrockCodecs.FLOAT_KEY.normalized(key -> key == 0 ? 0F : key);
+    private static final JsonDecoder<List<Point>> REMAP_CURVE = in -> {
+        // Bedrock walks the JSON member names in text order before converting them to numbers.
+        var points = new LinkedHashMap<Float, Point>();
+        for (String name : in.object().keySet().stream().sorted().toList()) {
+            float input = in.key(name, REMAP_KEY);
+            if (points.containsKey(input)) throw in.field(name).expected("unique key");
+            points.put(input, new Point(input, in.get(name, JsonCodecs.NUMBER)));
+        }
+        if (points.isEmpty()) throw in.expected("nonempty remap curve");
+        return List.copyOf(points.values());
     };
+    private static final JsonDecoder<Variable> VARIABLE = in -> new Variable(
+            in.get("input", ExpressionReader.CODEC),
+            in.get("remap_curve", REMAP_CURVE, List.of()));
 
     public static AnimationController read(JsonObject source, int maxStates, int maxReferences) {
         return decoder(maxStates, maxReferences).decode(source);
@@ -113,15 +129,22 @@ public record AnimationController(String initial, Map<String, State> states) imp
         var events = AnimationEvents.decoder(true, limits.events, limits.seconds);
         var references = JsonDecoder.<Reference>flattenedList(0, limits.references, remaining ->
                 WEIGHT.singleOrMap(key -> new Expression.Constant(1), remaining)
-                        .map(group -> group.entrySet().stream().map(e -> new Reference(e.getKey(), e.getValue())).toList()));
+                        .map(group -> group.entrySet().stream().map(e -> new Reference(e.getKey(), e.getValue())).toList()))
+                .validate(entries -> !entries.isEmpty(), "nonempty animation list");
+        var variables = VARIABLE.nonEmptyMap(Integer.MAX_VALUE);
         return in -> {
             var definitions = in.field("states").object();
-            JsonDecoder<Transition> transition = ExpressionReader.CODEC.singletonEntry(Transition::new)
-                    .validateWithContext(definitions, (ctx, t) -> ctx.parameters().has(t.target()), "known transition target");
+            // Transitions take the first matching state in lexical order. The initial state is exact.
+            var targets = new LinkedHashMap<String, String>();
+            for (String name : definitions.keySet())
+                targets.merge(BedrockNames.lowercase(name), name, (a, b) -> a.compareTo(b) < 0 ? a : b);
+            JsonDecoder<Transition> transition = ExpressionReader.CODEC.singletonEntry((name, expression) ->
+                    new Transition(targets.get(BedrockNames.lowercase(name)), expression))
+                    .validate(t -> t.target() != null, "known transition target");
             JsonDecoder<State> stateDecoder = state -> {
                 var fade = state.get("blend_transition", blend, Blend.NONE);
                 return new State(state.get("animations", references, List.of()),
-                        state.list("transitions", transition), state.members("variables", VARIABLE),
+                        state.list("transitions", transition), state.get("variables", variables, Map.of()),
                         state.get("on_entry", SCRIPTS, List.of()), state.get("on_exit", SCRIPTS, List.of()),
                         fade, state.flag("blend_via_shortest_path"), events.decode(state));
             };

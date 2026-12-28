@@ -21,6 +21,31 @@ class BoneGeometryTest {
     }
 
     @Test
+    void modernExportPreservesAHiddenLegacyParentWithoutDrawingItsShapes() {
+        var source = BedrockGeometryModel.fromJson("""
+                {"format_version":"1.8.0","geometry.test":{"bones":[
+                  {"name":"body","pivot":[2,3,4],"neverRender":true,"locators":{"hand":[5,6,7]},
+                   "cubes":[{"size":[2,2,2]}],"texture_meshes":[{"texture":"item"}],"poly_mesh":{}},
+                  {"name":"sleeve","parent":"body","reset":true,"cubes":[{"size":[1,1,1]}]}]}}
+                """).get(0);
+        var saved = source.toJson();
+        var out = saved.getAsJsonArray("minecraft:geometry").get(0).getAsJsonObject().getAsJsonArray("bones");
+        assertFalse(out.get(0).getAsJsonObject().has("neverRender"));
+        assertFalse(out.get(1).getAsJsonObject().has("reset"));
+        var bones = BedrockGeometryModel.fromJson(saved).get(0).bones();
+        var parent = bones.get(0);
+        assertArrayEquals(new float[]{2, 3, 4}, parent.getPivot().toArray());
+        assertEquals(5, parent.getGeometry().locators().get("hand").offset().getX());
+        assertTrue(parent.getCubes().isEmpty());
+        assertTrue(parent.getGeometry().textureMeshes().isEmpty());
+        assertFalse(parent.getGeometry().hasPolygonMesh());
+        assertEquals("body", bones.get(1).getParent());
+        assertEquals(1, bones.get(1).getCubes().size());
+        assertEquals(1, source.bones().get(0).getCubes().size());
+        assertTrue(source.bones().get(0).getGeometry().neverRender());
+    }
+
+    @Test
     void projectionIgnoresStaleNormalsButStillValidatesPositionsAndUvs() {
         var bone = new BoneGeometry();
         String mesh = """
@@ -42,7 +67,15 @@ class BoneGeometryTest {
                 {"minecraft:geometry":[{"bones":[{"name":"arm","texture_meshes":[
                   "texture.icon",{"texture":"layer","scale":2,"use_pixel_depth":true}]}]}]}
                 """).get(0);
-        var meshes = BedrockGeometryModel.fromJson(model.toJson()).get(0).bones().get(0).getGeometry().textureMeshes();
+        var output = model.toJson();
+        var bone = output.getAsJsonArray("minecraft:geometry").get(0).getAsJsonObject()
+                .getAsJsonArray("bones").get(0).getAsJsonObject();
+        var fields = bone.getAsJsonArray("texture_meshes");
+        assertEquals("texture.icon", fields.get(0).getAsJsonObject().get("texture").getAsString());
+        assertEquals(JsonParser.parseString("[2,2,2]"), fields.get(1).getAsJsonObject().get("scale"));
+        var geometry = BedrockGeometryModel.fromJson(output).get(0).bones().get(0).getGeometry();
+        assertFalse(geometry.textureMeshes(false).get(0).usePixelDepth());
+        var meshes = geometry.textureMeshes();
         assertEquals("texture.icon", meshes.get(0).texture());
         assertTrue(meshes.get(0).position().isZero());
         assertTrue(meshes.get(0).rotation().isZero());
@@ -51,6 +84,41 @@ class BoneGeometryTest {
         assertTrue(meshes.get(0).usePixelDepth());
         assertEquals("layer", meshes.get(1).texture());
         assertTrue(meshes.get(1).usePixelDepth());
+    }
+
+    @Test
+    void locatorVectorsReadThreeCoordinatesAndDefaultMissingComponentsToZero() {
+        var model = BedrockGeometryModel.fromJson("""
+                {"format_version":"1.21.0","minecraft:geometry":[{"bones":[{"name":"arm","locators":{
+                  "tip":[1,2],"mid":[4,5,6,7],"wrist":{"offset":[7],"rotation":[0,45]},"flag":[true,false,true]}}]}]}
+                """).get(0);
+        var locators = model.bones().get(0).getGeometry().locators();
+        assertArrayEquals(new float[]{1, 2, 0}, locators.get("tip").offset().toArray());
+        assertArrayEquals(new float[]{4, 5, 6}, locators.get("mid").offset().toArray());
+        assertArrayEquals(new float[]{7, 0, 0}, locators.get("wrist").offset().toArray());
+        assertArrayEquals(new float[]{0, 45, 0}, locators.get("wrist").rotation().toArray());
+        assertArrayEquals(new float[]{1, 0, 1}, locators.get("flag").offset().toArray());
+
+        var points = model.toJson().getAsJsonArray("minecraft:geometry").get(0).getAsJsonObject()
+                .getAsJsonArray("bones").get(0).getAsJsonObject().getAsJsonObject("locators");
+        assertEquals(JsonParser.parseString("[1,2,0]"), points.get("tip"));
+        assertEquals(JsonParser.parseString("[4,5,6]"), points.get("mid"));
+    }
+
+    @Test
+    void modernExportFillsMissingLocatorFieldsAndOmitsEmptyMeshes() {
+        var model = BedrockGeometryModel.fromJson("""
+                {"minecraft:geometry":[{"bones":[{"name":"arm","texture_meshes":[],
+                  "locators":{"hat":{"offset":[2,1,0],"ignore_inherited_scale":true},"tip":{"rotation":[0,45,0]}}}]}]}
+                """).get(0);
+        var bone = model.toJson().getAsJsonArray("minecraft:geometry").get(0).getAsJsonObject()
+                .getAsJsonArray("bones").get(0).getAsJsonObject();
+        assertFalse(bone.has("texture_meshes"));
+        var points = bone.getAsJsonObject("locators");
+        assertEquals(JsonParser.parseString("[0,0,0]"), points.getAsJsonObject("hat").get("rotation"));
+        assertTrue(points.getAsJsonObject("hat").get("ignore_inherited_scale").getAsBoolean());
+        assertEquals(JsonParser.parseString("[0,0,0]"), points.getAsJsonObject("tip").get("offset"));
+        assertEquals(JsonParser.parseString("[0,45,0]"), points.getAsJsonObject("tip").get("rotation"));
     }
 
     @Test

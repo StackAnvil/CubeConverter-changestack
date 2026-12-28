@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { Studio } from "../src/runtime";
 
 test("inspect the sample stack across workspaces", async ({ page }) => {
   const errors: string[] = [];
@@ -83,4 +84,214 @@ test("inspect subpack provenance and language fallback on a phone", async ({ pag
   await page.getByLabel("Filter resources").fill("skin.pip");
   await expect(page.locator(".inspector")).toContainText("Workshop pilot (en_US)");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("a scripted particle stop keeps its slot between static colors", () => {
+  const gradient = ["#ffff0000", [0, "v.particle_age", 0, 1], "#ff0000ff"];
+  const colors = Studio.particleColors(JSON.stringify({ gradient, interpolant: "v.particle_age" }));
+  expect(JSON.parse(colors)).toEqual([
+    [1, 0, 0, 1],
+    [1, 1, 1, 1],
+    [0, 0, 1, 1],
+  ]);
+});
+
+const particleEffect = (
+  name: string,
+  texture: string,
+  material: string,
+  tint?: string | number[],
+  size = [0.2, 0.1],
+  flipbook?: { base_UV: number[]; size_UV: number[] },
+) => ({
+  name: name + ".json",
+  mimeType: "application/json",
+  buffer: Buffer.from(
+    JSON.stringify({
+      format_version: "1.10.0",
+      particle_effect: {
+        description: {
+          identifier: "demo:" + name,
+          basic_render_parameters: { material, texture },
+        },
+        components: {
+          "minecraft:emitter_rate_steady": { spawn_rate: 1, max_particles: 1 },
+          "minecraft:particle_initial_speed": 0,
+          "minecraft:particle_appearance_billboard": {
+            size,
+            uv: {
+              texture_width: 4,
+              texture_height: 1,
+              flipbook,
+              uv: flipbook ? undefined : [tint ? 1 : 0, 0],
+              uv_size: flipbook ? undefined : [tint ? 2 : 4, 1],
+            },
+          },
+          "minecraft:particle_appearance_tinting": tint ? { color: tint } : undefined,
+        },
+      },
+    }),
+  ),
+});
+const particleImage = (name: string, depth: number, pixels: number[]) => {
+  const header = Buffer.alloc(18);
+  header[2] = depth === 8 ? 3 : 2;
+  header.writeUInt16LE(4, 12);
+  header.writeUInt16LE(1, 14);
+  header[16] = depth;
+  header[17] = depth === 8 ? 32 : 40;
+  return {
+    name: name + ".tga",
+    mimeType: "image/x-tga",
+    buffer: Buffer.concat([header, Buffer.from(pixels)]),
+  };
+};
+
+test("paused emitters keep grayscale opacity and tint only visible sprite pixels", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  await page
+    .locator("input[type=file]")
+    .setInputFiles([
+      particleImage("gray", 8, [0, 127, 128, 255]),
+      particleEffect("atlas", "gray", "particles_blend", undefined, undefined, {
+        base_UV: [1, 0], size_UV: [2, 1],
+      }),
+      particleEffect("gray", "gray", "particles_blend"),
+      particleEffect("cutout", "gray", "particles_alpha"),
+      particleEffect("sprite", "sprite", "particles_alpha", "#804080c0"),
+      particleEffect("argb", "sprite", "particles_blend", "#8000ff00"),
+      particleEffect("short", "sprite", "particles_blend", "#00ff00"),
+      particleEffect("rgba", "sprite", "particles_blend", [0, 1, 0, 0.5]),
+      particleImage("sprite", 32, [0, 0, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 255]),
+    ]);
+  await expect(page.locator(".layers")).toBeVisible();
+  await page.getByRole("tab", { name: "Particles" }).click();
+  const canvas = page.getByLabel("Emitter preview");
+  const pixels = () =>
+    canvas.evaluate((c: HTMLCanvasElement) =>
+      [363, 369, 375, 381].map((x) => [...c.getContext("2d")!.getImageData(x, 287, 1, 1).data]),
+    );
+  await page.getByLabel("Filter resources").fill("demo:gray");
+  await expect(page.getByRole("button", { name: "Play particles" })).toBeVisible();
+  const opacity = async () => (await pixels()).map((p) => p[3]);
+  await expect.poll(opacity).toEqual([0, 127, 128, 255]);
+  await page.getByLabel("Filter resources").fill("demo:atlas");
+  await expect.poll(opacity).toEqual([127, 127, 128, 128]);
+  await page.getByLabel("Filter resources").fill("demo:cutout");
+  await expect.poll(opacity).toEqual([0, 0, 255, 255]);
+  await page.getByLabel("Filter resources").fill("demo:sprite");
+  await expect.poll(pixels).toEqual([
+    [0, 0, 0, 0],
+    [0, 0, 0, 0],
+    [64, 128, 192, 255],
+    [64, 128, 192, 255],
+  ]);
+  const below = await canvas.evaluate(
+    (c: HTMLCanvasElement) => c.getContext("2d")!.getImageData(381, 300, 1, 1).data[3],
+  );
+  expect(below).toBe(0);
+  for (const name of ["argb", "rgba"]) {
+    await page.getByLabel("Filter resources").fill("demo:" + name);
+    await expect.poll(async () => (await pixels())[3]).toEqual([0, 255, 0, 128]);
+  }
+  await page.getByLabel("Filter resources").fill("demo:short");
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  expect(await opacity()).toEqual([0, 0, 0, 0]);
+});
+
+test("a 301-stop gradient reuses sprites across animation frames", async ({ page }) => {
+  await page.goto("/?example=pip");
+  const file = particleEffect("rainbow", "white", "particles_blend");
+  const effect = JSON.parse(file.buffer.toString());
+  const components = effect.particle_effect.components;
+  components["minecraft:emitter_rate_steady"] = { spawn_rate: 300, max_particles: 300 };
+  components["minecraft:particle_appearance_tinting"] = {
+    color: { gradient: Array.from({ length: 301 }, (_, i) => [i / 300, 1, 0, 1]) },
+  };
+  await page.locator("input[type=file]").setInputFiles([
+    particleImage("white", 8, [255, 255, 255, 255]),
+    { ...file, buffer: Buffer.from(JSON.stringify(effect)) },
+  ]);
+  await expect(page.locator(".layers")).toBeVisible();
+  await page.getByRole("tab", { name: "Particles" }).click();
+  await page.getByLabel("Filter resources").fill("demo:rainbow");
+  const canvas = page.getByLabel("Emitter preview");
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  const sprites = await canvas.evaluate(async (c: HTMLCanvasElement) => {
+    const ctx = c.getContext("2d")!;
+    const seen = new Set<CanvasImageSource>();
+    const draw = ctx.drawImage;
+    ctx.drawImage = new Proxy(draw, {
+      apply(target, receiver, args) {
+        seen.add(args[0]);
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    try {
+      for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame);
+      return seen.size;
+    } finally {
+      ctx.drawImage = draw;
+    }
+  });
+  expect(sprites).toBeGreaterThanOrEqual(300);
+  expect(sprites).toBeLessThanOrEqual(301);
+});
+
+test("fractional cutout sprites keep a hard alpha edge", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  await page.locator("input[type=file]").setInputFiles([
+    particleImage("mask", 8, [0, 0, 255, 255]),
+    particleEffect("edge", "mask", "particles_alpha", undefined, [0.07, 0.07]),
+  ]);
+  await expect(page.locator(".layers")).toBeVisible();
+  await page.getByRole("tab", { name: "Particles" }).click();
+  await page.getByLabel("Filter resources").fill("demo:edge");
+  const canvas = page.getByLabel("Emitter preview");
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  const alpha = await canvas.evaluate((c: HTMLCanvasElement) =>
+    [...c.getContext("2d")!.getImageData(360, 287, 8, 1).data].filter((_, i) => i % 4 === 3),
+  );
+  expect([...new Set(alpha)]).toEqual([0, 255]);
+});
+
+test("large and thin billboards retain their proportions in the particle preview", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  await page.locator("input[type=file]").setInputFiles([
+    particleImage("white", 8, [255, 255, 255, 255]),
+    particleEffect("wide", "white", "particles_blend", undefined, [2, 1]),
+    particleEffect("thin", "white", "particles_blend", undefined, [0.5, 1 / 120]),
+    particleEffect("flat", "white", "particles_blend", undefined, [0, 0.1]),
+    particleEffect("negative", "white", "particles_alpha", undefined, [0.2, -0.1]),
+  ]);
+  await expect(page.locator(".layers")).toBeVisible();
+  await page.getByRole("tab", { name: "Particles" }).click();
+  const canvas = page.getByLabel("Emitter preview");
+  const extent = () =>
+    canvas.evaluate((c: HTMLCanvasElement) => {
+      const { data } = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+      const columns = new Set<number>();
+      const rows = new Set<number>();
+      for (let i = 0; i < data.length / 4; i++) {
+        if (data[i * 4 + 3] < 128) continue;
+        columns.add(i % c.width);
+        rows.add(Math.floor(i / c.width));
+      }
+      return [columns.size, rows.size];
+    });
+  for (const [name, expected] of [
+    ["wide", [128, 64]],
+    ["flat", [0, 0]],
+    ["thin", [60, 1]],
+    ["negative", [0, 0]],
+  ] as const) {
+    await page.getByLabel("Filter resources").fill("demo:" + name);
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
+    expect.soft(await extent(), name).toEqual(expected);
+  }
 });

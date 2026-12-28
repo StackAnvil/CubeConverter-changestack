@@ -17,6 +17,10 @@ public enum ActorDefinitions {
     /** Keep native tree references when the host uses another JSON implementation. */
     public record Section<T>(String version, Iterable<String> names, Function<String, T> value) {}
 
+    static boolean animation(String section) {
+        return section.equals(ANIMATIONS.field) || section.equals(CONTROLLERS.field);
+    }
+
     private final String field;
 
     ActorDefinitions(String field) {
@@ -46,14 +50,16 @@ public enum ActorDefinitions {
             var section = reader.read(path, files.get(path), field);
             if (section == null) continue;
             String version = section.version == null ? "1.10.0" : section.version;
-            for (String key : section.names) {
+            var names = this == RENDER_CONTROLLERS ? section.names : BedrockNames.dictionaryKeys(section.names).values();
+            for (String key : names) {
                 var value = new Definition<>(section.value.apply(key), version);
                 String name = this == ANIMATIONS ? BedrockNames.lowercase(key) : key;
-                var previous = local.put(name, value);
+                var previous = local.remove(name);
+                local.put(name, value);
                 if (rejectConflicts && this != ANIMATIONS && previous != null && !previous.equals(value))
                     throw new IllegalArgumentException("Ambiguous " + field + " identifier " + name + " in " + path);
             }
         }
-        return Map.copyOf(local);
+        return BedrockNames.index(local);
     }
 }

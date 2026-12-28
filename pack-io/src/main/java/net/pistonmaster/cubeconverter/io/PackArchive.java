@@ -129,10 +129,11 @@ public final class PackArchive implements PackFiles<byte[]>, AutoCloseable {
 
     public synchronized boolean put(String path, byte[] value) {
         Objects.requireNonNull(value);
-        boolean replaced = contains(path);
-        if (!replaced) entries.put(path, null);
-        values.put(path, value);
-        return replaced;
+        var original = entries.put(path, null);
+        var cached = values.put(path, value);
+        // Keep unread originals for materialize(), just like earlier ZIP entries with the same name.
+        if (original != null && cached == null) shadowed.add(original);
+        return original != null || cached != null;
     }
 
     /** Validate all entries before accepting the archive and detach the files from the ZIP. */

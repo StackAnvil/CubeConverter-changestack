@@ -35,6 +35,18 @@ class JavaImportTest {
     }
 
     @Test
+    void importedModelsKeepExplicitAndInheritedParticleBindings() {
+        var explicit = JavaItemModel.fromJson(JsonParser.parseString("""
+                {"textures":{"NORTH":"test:slate","particle":"test:dust"}}
+                """).getAsJsonObject());
+        assertEquals("test:dust", explicit.toJson().getAsJsonObject("textures").get("particle").getAsString());
+        var child = JavaItemModel.fromJson(JsonParser.parseString("""
+                {"parent":"test:item/base","textures":{"SOUTH":"test:stone"}}
+                """).getAsJsonObject());
+        assertFalse(child.toJson().getAsJsonObject("textures").has("particle"));
+    }
+
+    @Test
     void materialBindingOverridesOnlyTheSelectedImportedTexture() {
         var item = JavaItemModel.fromJson(JsonParser.parseString("""
                 {"elements":[{"from":[0,0,0],"to":[2,2,2],"faces":{

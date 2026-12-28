@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -57,26 +58,54 @@ public final class MoLangParser {
             Pattern.compile("(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?[fF](?![\\w.])");
     /** Operator changes are keyed by the authoring pack, independently of the client target. */
     public enum Rules {
-        LEGACY, V1_18_10, MODERN;
+        LEGACY, V1_17_40, V1_18_10, V1_18_20, MODERN;
 
         public static Rules forPack(String minimumEngineVersion) {
+            return forAnimationController(minimumEngineVersion, null);
+        }
+
+        /** Before 1.20.50 animation controllers use their own format version for Molang changes. */
+        public static Rules forAnimationController(String minimumEngineVersion, String formatVersion) {
             if (minimumEngineVersion == null || minimumEngineVersion.isEmpty()) return MODERN;
-            String[] parts = minimumEngineVersion.split("[.+-]", 4);
-            int major = Integer.parseInt(parts[0]);
-            int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
-            int patch = parts.length > 2 ? Integer.parseInt(parts[2]) : 0;
-            if (major != 1) return major > 1 ? MODERN : LEGACY;
-            if (minor != 18) return minor > 18 ? MODERN : LEGACY;
-            return patch >= 20 ? MODERN : patch >= 10 ? V1_18_10 : LEGACY;
+            Version version = Version.parse(minimumEngineVersion);
+            if (formatVersion != null && !formatVersion.isEmpty() && version.before(20, 50)) {
+                version = Version.parse(formatVersion);
+            }
+            if (version.before(17, 40)) return LEGACY;
+            if (version.before(18, 10)) return V1_17_40;
+            if (version.before(18, 20)) return V1_18_10;
+            return version.before(19, 60) ? V1_18_20 : MODERN;
+        }
+
+        private record Version(int major, int minor, int patch) {
+            static Version parse(String version) {
+                String[] parts = version.split("[.+-]", 4);
+                return new Version(Integer.parseInt(parts[0]), parts.length > 1 ? Integer.parseInt(parts[1]) : 0,
+                        parts.length > 2 ? Integer.parseInt(parts[2]) : 0);
+            }
+
+            boolean before(int minor, int patch) {
+                if (major != 1) return major < 1;
+                return this.minor == minor ? this.patch < patch : this.minor < minor;
+            }
+        }
+
+        private int conditionalMinimum() {
+            return this == LEGACY || this == V1_17_40 ? CONDITIONAL : 0;
         }
 
         int precedence(BinaryExpression.Op op) {
-            if (this == MODERN) return op.precedence();
+            if (this == MODERN || this == V1_18_20) return op.precedence();
             return switch (op) {
                 case AND -> BinaryExpression.Op.OR.precedence();
                 case OR -> BinaryExpression.Op.AND.precedence();
-                case LT, LTE, GT, GTE -> BinaryExpression.Op.EQ.precedence();
-                case EQ, NEQ -> BinaryExpression.Op.LT.precedence();
+                // Older controllers rank individual comparisons, even opposite inequalities.
+                case LT -> 700;
+                case EQ -> 650;
+                case GTE -> 600;
+                case GT -> 550;
+                case LTE -> 500;
+                case NEQ -> 450;
                 default -> op.precedence();
             };
         }
@@ -212,7 +241,7 @@ public final class MoLangParser {
             while (true) {
                 if (this.kind() == TokenKind.DOT) {
                     left = this.member(left);
-                } else if (this.kind() == TokenKind.LPAREN) {
+                } else if (this.kind() == TokenKind.LPAREN && this.callable(left)) {
                     this.next();
                     final List<Expression> arguments = new ArrayList<>();
                     if (this.kind() != TokenKind.RPAREN) {
@@ -228,7 +257,7 @@ public final class MoLangParser {
                     left = this.call(left, List.copyOf(arguments));
                 } else if (this.kind() == TokenKind.LBRACKET) {
                     this.next();
-                    final Expression index = this.expression(0);
+                    final Expression index = this.group();
                     this.expect(TokenKind.RBRACKET);
                     left = new ArrayAccessExpression(left, index);
                 } else if (this.kind() == TokenKind.QUES) {
@@ -241,7 +270,7 @@ public final class MoLangParser {
                         this.next();
                         left =
                                 new TernaryConditionalExpression(
-                                        left, selected, this.expression(rules == Rules.LEGACY ? CONDITIONAL : 0));
+                                        left, selected, this.expression(rules.conditionalMinimum()));
                     } else {
                         left =
                                 new BinaryExpression(
@@ -266,7 +295,17 @@ public final class MoLangParser {
                         throw this.error("An assignment requires a variable member on its left side");
                     }
                     this.next();
-                    left = new BinaryExpression(operation, left, this.expression(precedence));
+                    final Expression right = this.expression(precedence);
+                    switch (operation) {
+                        case ADD, SUB, MUL, DIV, LT, LTE, GT, GTE, AND, OR -> {
+                            this.requireNumeric(left);
+                            this.requireNumeric(right);
+                        }
+                    }
+                    // Only a runtime divisor lost its sign before 1.19.60. Constant divisors kept it.
+                    final boolean absolute = operation == BinaryExpression.Op.DIV && rules != Rules.MODERN
+                            && !MoLangControlFlow.constantNumber(right, 0);
+                    left = new BinaryExpression(absolute ? BinaryExpression.Op.DIV_ABS : operation, left, right);
                 }
             }
         } finally {
@@ -275,6 +314,9 @@ public final class MoLangParser {
     }
 
     private Expression member(final Expression object) throws IOException {
+        if (this.previous != TokenKind.IDENTIFIER || !(object instanceof IdentifierExpression || object instanceof AccessExpression)) {
+            throw this.error("A field requires a name before the dot");
+        }
         this.next();
         final boolean resource = object instanceof IdentifierExpression identifier
                 && (identifier.name().equalsIgnoreCase("texture") || identifier.name().equalsIgnoreCase("geometry")
@@ -298,6 +340,10 @@ public final class MoLangParser {
         }
         final String property = this.lexer.current().value();
         this.next();
+        if (object instanceof IdentifierExpression identifier && identifier.name().equalsIgnoreCase("math")
+                && this.kind() != TokenKind.LPAREN && mathArity(property) > 0) {
+            throw this.error("Math function " + property + " requires arguments");
+        }
         return new AccessExpression(object, property);
     }
 
@@ -306,17 +352,57 @@ public final class MoLangParser {
                 || value >= '0' && value <= '9' || value == '_' || value == '.';
     }
 
+    // The lexer has already validated the number. Bedrock accumulates 32-bit integers,
+    // adds up to eight fractional digits in float, then applies the exponent in double.
+    private static float number(String source) {
+        final int exponent = Math.max(source.indexOf('e'), source.indexOf('E'));
+        final int end = exponent < 0 ? source.length() : exponent;
+        final int point = source.indexOf('.');
+        float value = digits(source, 0, point < 0 ? end : point);
+        if (point >= 0) {
+            int length = Math.min(8, end - point - 1);
+            int fraction = digits(source, point + 1, point + 1 + length);
+            int scale = 1;
+            for (int i = 0; i < length; i++) scale *= 10;
+            value += (float) fraction / scale;
+        }
+        if (exponent < 0) return value;
+        final char sign = source.charAt(exponent + 1);
+        final int power = digits(source, exponent + (sign == '-' || sign == '+' ? 2 : 1), source.length());
+        return (float) (value * Math.pow(10, sign == '-' ? -power : power));
+    }
+
+    private static int digits(String source, int start, int end) {
+        int value = 0;
+        for (int i = start; i < end; i++) value = value * 10 + Character.digit(source.charAt(i), 10);
+        return value;
+    }
+
+    private Expression group() throws IOException {
+        final Expression first = this.expression(0);
+        // Before 1.17.40 parentheses and brackets kept the first expression
+        // even if more followed without a separator. Statements still need one.
+        if (this.rules == Rules.LEGACY) {
+            while (true) {
+                switch (this.kind()) {
+                    case LPAREN, FLOAT, STRING, TRUE, FALSE, IDENTIFIER, BANG -> this.expression(0);
+                    default -> { return first; }
+                }
+            }
+        }
+        return first;
+    }
+
     private Expression prefix() throws IOException {
         final var token = this.lexer.current();
         this.next();
         return switch (token.kind()) {
-            case FLOAT -> FloatExpression.of(Float.parseFloat(token.value()));
+            case FLOAT -> FloatExpression.of(number(token.value()));
             case DOT -> {
-                if (this.kind() != TokenKind.FLOAT
-                        || !this.lexer.current().value().chars().allMatch(value -> value >= '0' && value <= '9')) {
+                if (this.kind() != TokenKind.FLOAT || this.lexer.current().value().indexOf('.') >= 0) {
                     throw this.error("Expected decimal digits after the decimal point");
                 }
-                final Expression value = FloatExpression.of(Float.parseFloat("." + this.lexer.current().value()));
+                final Expression value = FloatExpression.of(number("." + this.lexer.current().value()));
                 this.next();
                 yield value;
             }
@@ -325,7 +411,7 @@ public final class MoLangParser {
             case FALSE -> FloatExpression.ZERO;
             case IDENTIFIER -> new IdentifierExpression(token.value());
             case LPAREN -> {
-                final Expression value = this.expression(0);
+                final Expression value = this.group();
                 if (this.kind() == TokenKind.SEMICOLON) {
                     // Bedrock runs a parenthesized statement list like a brace scope, for example
                     // "v.first ? (v.a = 1; v.b = 2;) : (v.a = 3;);" in The Hive's studio lights.
@@ -351,17 +437,57 @@ public final class MoLangParser {
                 this.expect(TokenKind.RBRACE);
                 yield new ExecutionScopeExpression(body);
             }
-            case SUB ->
-                new UnaryExpression(
-                        UnaryExpression.Op.ARITHMETICAL_NEGATION, this.expression(UNARY));
-            case BANG ->
-                new UnaryExpression(
-                        UnaryExpression.Op.LOGICAL_NEGATION, this.expression(UNARY));
+            case SUB, BANG -> {
+                final Expression operand = this.expression(UNARY);
+                this.requireNumeric(operand);
+                yield new UnaryExpression(token.kind() == TokenKind.SUB ? UnaryExpression.Op.ARITHMETICAL_NEGATION
+                        : UnaryExpression.Op.LOGICAL_NEGATION, operand);
+            }
             case BREAK -> new StatementExpression(StatementExpression.Op.BREAK);
             case CONTINUE -> new StatementExpression(StatementExpression.Op.CONTINUE);
             default ->
                 throw new ParseException(
                         "Expected an expression, found " + token.kind(), this.cursor(token.start()));
+        };
+    }
+
+    // Only the immediate operand carries a type at parse time. A variable,
+    // a coalesced value or the result of a conditional is resolved at runtime.
+    private void requireNumeric(final Expression expression) throws ParseException {
+        if (expression instanceof StringExpression && this.rules != Rules.LEGACY) {
+            throw this.error("A numeric operand cannot be a string literal");
+        }
+        final Expression target = expression instanceof CallExpression call ? call.function() : expression;
+        if (target instanceof AccessExpression access && access.object() instanceof IdentifierExpression root
+                && (root.name().equalsIgnoreCase("query") || root.name().equalsIgnoreCase("q"))) {
+            switch (access.property().toLowerCase(Locale.ROOT)) {
+                case "bone_aabb", "bone_orientation_matrix", "bone_orientation_trs", "bone_origin", "bone_rotation",
+                        "combine_entities", "equipped_item_is_attachable", "get_equipped_item_name", "get_name",
+                        "item_slot_to_bone_name", "owner_identifier",
+                        "spellcolor", "surface_particle_color", "surface_particle_texture_coordinate", "surface_particle_texture_size" ->
+                    throw this.error("Query " + access.property() + " does not return a number");
+            }
+        }
+    }
+
+    private static int mathArity(final String name) {
+        final MoLangMath.Numeric function = MoLangMath.function(name);
+        if (function != null) return function.arity();
+        return switch (name.toLowerCase(Locale.ROOT)) {
+            case "random", "random_integer" -> 2;
+            case "die_roll", "die_roll_integer" -> 3;
+            default -> -1; // Host extensions supply their own signatures.
+        };
+    }
+
+    private boolean callable(final Expression function) {
+        if (this.previous != TokenKind.IDENTIFIER) return false;
+        if (function instanceof IdentifierExpression) return true;
+        if (!(function instanceof AccessExpression access && access.object() instanceof IdentifierExpression root)) return false;
+        return switch (root.name().toLowerCase(Locale.ROOT)) {
+            case "v", "variable", "t", "temp", "c", "context" -> false;
+            case "math" -> !access.property().equalsIgnoreCase("pi");
+            default -> true;
         };
     }
 
@@ -375,6 +501,21 @@ public final class MoLangParser {
                 if (arguments.size() != 3 || !(arguments.get(0) instanceof AccessExpression)
                         || !(arguments.get(2) instanceof ExecutionScopeExpression)) {
                     throw this.error("A for_each requires a variable, an array and a scope");
+                }
+            }
+        } else if (function instanceof AccessExpression access && access.object() instanceof IdentifierExpression root) {
+            switch (root.name().toLowerCase(Locale.ROOT)) {
+                case "q", "query" -> {
+                    if (arguments.isEmpty()) throw this.error("A query without arguments cannot use parentheses");
+                }
+                case "math" -> {
+                    final int expected = mathArity(access.property());
+                    if (expected > 0) {
+                        if (arguments.size() != expected) {
+                            throw this.error("Math function " + access.property() + " requires " + expected + " arguments");
+                        }
+                        for (final Expression argument : arguments) this.requireNumeric(argument);
+                    }
                 }
             }
         }

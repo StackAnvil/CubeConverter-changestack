@@ -1,6 +1,8 @@
 package net.pistonmaster.cubeconverter.resource;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonSyntaxException;
+import net.pistonmaster.cubeconverter.codec.CodecException;
 import net.pistonmaster.cubeconverter.parser.bedrock.geometry.BedrockGeometryParser;
 
 import java.lang.ref.WeakReference;
@@ -18,14 +20,19 @@ public final class GeometryCatalog {
 
     static final class Document {
         private final Supplier<String> source;
+        private final int[] target;
         private WeakReference<JsonObject> last = new WeakReference<>(null);
 
-        Document(Supplier<String> source) { this.source = source; }
+        Document(Supplier<String> source, int[] target) {
+            this.source = source;
+            this.target = target;
+        }
 
         synchronized JsonObject read() {
             var document = last.get();
             if (document == null) {
                 document = BedrockGeometryParser.document(source.get());
+                GeometryDocument.prepare(document, target);
                 last = new WeakReference<>(document);
             }
             return document;
@@ -43,17 +50,26 @@ public final class GeometryCatalog {
             var local = new LinkedHashMap<String, List<Model>>();
             for (String path : layer.files("models/", ".json")) {
                 byte[] bytes = layer.get(path);
-                var file = new Document(() -> new String(bytes, StandardCharsets.UTF_8));
-                for (var pointer : GeometrySource.discover(file.read())) {
+                var file = new Document(() -> new String(bytes, StandardCharsets.UTF_8), null);
+                List<GeometrySource> pointers;
+                try {
+                    pointers = GeometrySource.discover(file.read());
+                } catch (JsonSyntaxException | CodecException invalid) {
+                    continue;
+                }
+                for (var pointer : pointers) {
                     var model = new Model(file, pointer);
                     var group = local.computeIfAbsent(pointer.identifier(), ignored -> new ArrayList<>());
                     if (group.isEmpty() || group.stream().noneMatch(other -> other.select().equals(model.select())))
                         group.add(model);
                 }
             }
-            local.forEach((name, values) -> index.put(name, List.copyOf(values)));
+            local.forEach((name, values) -> {
+                index.remove(name);
+                index.put(name, List.copyOf(values));
+            });
         }
-        models = Map.copyOf(index);
+        models = BedrockNames.index(index);
     }
 
     public Set<String> names() { return models.keySet(); }

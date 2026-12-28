@@ -18,11 +18,12 @@ public final class Cube {
     private final boolean mirror;
     private final UVMap uvMap;
 
-    // Java Only.
+    /** Bake the pending inflation into the Java element's bounds once. */
     public void inflate() {
         this.position.set(this.position.add(-this.inflate, -this.inflate, -this.inflate));
         final float growth = 2 * this.inflate;
         this.size.set(this.size.add(growth, growth, growth));
+        this.inflate = 0;
     }
 
     public String getAxis() {

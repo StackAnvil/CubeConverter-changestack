@@ -44,7 +44,9 @@ public interface ResourceDocument {
         return (root, sink) -> {
             if (root.raw(section) instanceof JsonObject values) {
                 var entries = root.field(section);
-                for (String key : values.keySet()) {
+                var names = ActorDefinitions.animation(section)
+                        ? BedrockNames.dictionaryKeys(values.keySet()).values() : values.keySet();
+                for (String key : names) {
                     if (values.get(key) instanceof JsonObject definition) sink.add(section, key, definition);
                     else sink.invalid(entries.field(key));
                 }

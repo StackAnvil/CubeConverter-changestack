@@ -49,8 +49,17 @@ import java.util.function.Function;
  * @since 3.0.0
  */
 public class CaseInsensitiveStringHashMap<V> extends HashMap<String, V> {
-    private Set<String> keySet;
-    private Set<Map.Entry<String, V>> entrySet;
+    private transient Set<String> keySet;
+    private transient Set<Map.Entry<String, V>> entrySet;
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public CaseInsensitiveStringHashMap<V> clone() {
+        final CaseInsensitiveStringHashMap<V> copy = (CaseInsensitiveStringHashMap<V>) super.clone();
+        copy.keySet = null;
+        copy.entrySet = null;
+        return copy;
+    }
 
     public CaseInsensitiveStringHashMap(int initialCapacity, float loadFactor) {
         super(initialCapacity, loadFactor);

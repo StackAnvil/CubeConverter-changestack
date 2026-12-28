@@ -101,12 +101,15 @@ graph for each animation root you need. The host owns playback state, queries an
 For older packs, use the layer that supplied the expression. For example, take the layer from
 `animations().clips().find(id).orElseThrow().source().layer()`. Pass its `minimumEngineVersion()` to
 `MoLangParser.Rules.forPack` and construct one `MoLangEngine.CompiledExpressions` per rule set.
-The no-argument constructor uses modern precedence. The numeric version on an authored
+For animation controllers, pass the pack version and the controller source's `formatVersion()` to
+`MoLangParser.Rules.forAnimationController`. Packs before 1.20.50 use the file version for these rules.
+The no-argument constructor uses modern rules. The numeric version on an authored
 `Expression.Script` is separate from the pack version and survives a JSON round trip.
 
 Add `image-io` to either distribution on a JVM with `java.desktop`. Supply a pixel limit to `PackImage`.
 Call `PackImage.materialImages(resolved, maxPixels)` to decode and validate the images of a texture set.
-Call `image()` to decode a PNG, JPEG or TGA, or `png(false)` to pass through an existing PNG.
+Use `texture()` for rendering. Bedrock uses a single grayscale channel for both color and opacity.
+Use `image()` for the original PNG, JPEG or TGA image data, or `png(false)` to pass through an existing PNG.
 
 Use `json-ui` or `vv-json-ui` for JSON UI declarations. Read the paths from `UiDefinitions.paths`,
 then add the documents in load order. Call `templates().resolve("namespace.control")` to get an editable
@@ -176,6 +179,10 @@ For older formats, construct `ItemExportOptions` with a `JavaModelTarget` and a 
 
 Call `ItemExporter.exportWithDiagnostics(textures, geometry, options, ModelFit.JAVA_ITEM)` to inspect conversion changes.
 The result includes the model and reports adjusted rotations, scaling, missing parents, missing sprites and unbound face textures.
+
+For separate items, call `geometry.toJavaMultiItemModel(texture)`. Subtract `(8, 0, 8)` from each Java element vertex before you apply the item's `defaultTransformation()`.
+Apply the right rotation, scale, left rotation and translation in that order. Add `(8, 0, 8)` to return to Java item coordinates.
+The transform already includes the reflected X coordinates of the pivots and any offset used to fit a distant cube.
 
 ### Check API compatibility
 

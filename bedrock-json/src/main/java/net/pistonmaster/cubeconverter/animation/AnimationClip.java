@@ -1,9 +1,11 @@
 package net.pistonmaster.cubeconverter.animation;
 
 import com.google.gson.JsonObject;
+import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
 
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** One named animation's body. Length is in seconds, zero for an untimed static pose. */
 public record AnimationClip(AnimationTiming timing, Map<String, BoneTrack> bones, AnimationEvents events, float length) {
@@ -20,12 +22,18 @@ public record AnimationClip(AnimationTiming timing, Map<String, BoneTrack> bones
     }
 
     public static JsonDecoder<AnimationClip> decoder(Limits limits) {
-        var tracks = BoneTrackReader.decoder(limits.keysPerChannel, limits.seconds).members(0, limits.bones);
+        // Visit the original keys in lexical order before binding tracks to the skeleton.
+        var names = JsonCodecs.STRING.matching(Pattern.compile("[a-zA-Z0-9_.-]+"));
+        var tracks = BoneTrackReader.playback(limits.keysPerChannel, limits.seconds)
+                .sortedKeys(names, JsonDecoder.Duplicate.REJECT);
         var timeline = AnimationEvents.decoder(false, limits.events, limits.seconds);
         return JsonDecoder.object(input -> {
             var timing = AnimationTimingReader.DECODER.decode(input);
             var events = timeline.decode(input);
-            var bones = input.get("bones", tracks, Map.of());
+            Map<String, BoneTrack> bones = input.get("bones", in -> {
+                if (in.object().size() > limits.bones) throw in.expected("at most " + limits.bones + " bones");
+                return tracks.decode(in);
+            }, Map.of());
             float end = events.end();
             for (var bone : bones.values())
                 end = Math.max(end, Math.max(bone.position().end(), Math.max(bone.rotation().end(), bone.scale().end())));

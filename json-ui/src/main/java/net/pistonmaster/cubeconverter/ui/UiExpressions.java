@@ -21,7 +21,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonPrimitive;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -30,16 +29,22 @@ import java.util.regex.Pattern;
 public final class UiExpressions {
 
     private static final int MAX_STRING_BYTES = 1 << 20;
-    private static final Pattern INTEGER_PREFIX = Pattern.compile("^[\\t\\n\\r ]*[+-]?[0-9]+");
-    private static final Pattern FLOAT_VALUE = Pattern.compile("[+-]?(?:[0-9]+\\.[0-9]*|[0-9]*\\.[0-9]+)(?:[eE][+-]?[0-9]+)?");
-    /** A printf string conversion: optional zero flag, minimum width and byte precision. */
-    private static final Pattern STRING_FORMAT = Pattern.compile("%(0?)([0-9]{1,5})?(?:\\.([0-9]{1,5}))?s");
+    private static final String SIGN = "^\\s*[+-]?";
+    private static final Pattern INTEGER_PREFIX = Pattern.compile(SIGN + "[0-9]+");
+    private static final Pattern FLOAT_PREFIX = Pattern.compile(
+            SIGN + "(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?");
+    private static final Pattern STRING_PRECISION = Pattern.compile("%\\.\\s*\\+?([0-9]+)");
 
     /** Optional host syntax for expression forms outside the portable grammar. */
     public interface Syntax {
         default boolean acceptUnmatchedClosers() { return false; }
+
+        /** Count complete, non-overlapping occurrences in the left operand. */
         default JsonElement divideStrings(String left, String right) {
-            throw new IllegalArgumentException("Unsupported UI string division");
+            if (right.isEmpty()) throw new IllegalArgumentException("Empty UI string divisor");
+            int count = 0;
+            for (int i = left.indexOf(right); i >= 0; i = left.indexOf(right, i + right.length())) count++;
+            return new JsonPrimitive(count);
         }
     }
 
@@ -142,7 +147,7 @@ public final class UiExpressions {
             return value;
         }
         if (this.take('-')) {
-            return number(-numeric(this.expression(6)));
+            return arithmetic("-", new JsonPrimitive(0), this.expression(6));
         }
         if (this.offset < this.input.length() && (this.input.charAt(this.offset) == '\'' || this.input.charAt(this.offset) == '"')) {
             final char quote = this.input.charAt(this.offset++);
@@ -172,14 +177,11 @@ public final class UiExpressions {
             throw new IllegalArgumentException("Missing UI expression value");
         }
         final String token = this.input.substring(start, this.offset);
-        if ("true".equals(token) || "false".equals(token)) {
-            return new JsonPrimitive(Boolean.parseBoolean(token));
-        }
         if (token.charAt(0) == '#' || token.charAt(0) == '$') {
             final JsonElement value = this.values.apply(token);
             return value == null ? JsonNull.INSTANCE : value;
         }
-        return unquoted(token, false);
+        return unquoted(token);
     }
 
     private String operator() {
@@ -190,11 +192,7 @@ public final class UiExpressions {
             return "and";
         }
         if (this.offset < this.input.length() && "=<>+-*/".indexOf(this.input.charAt(this.offset)) >= 0) {
-            final char operator = this.input.charAt(this.offset++);
-            if ((operator == '<' || operator == '>') && this.take('=')) {
-                return operator + "=";
-            }
-            return Character.toString(operator);
+            return Character.toString(this.input.charAt(this.offset++));
         }
         return "";
     }
@@ -202,7 +200,7 @@ public final class UiExpressions {
     private static int precedence(final String operator) {
         return switch (operator) {
             case "or", "and" -> 1;
-            case "=", "<", ">", "<=", ">=" -> 2;
+            case "=", "<", ">" -> 2;
             case "+", "-" -> 3;
             case "*", "/" -> 4;
             default -> -1;
@@ -219,11 +217,14 @@ public final class UiExpressions {
                     : strings ? isString(left) && isString(right) ? text(left).equals(text(right))
                     : (isString(left) ? text(left).isEmpty() && numeric(right) == 0 : text(right).isEmpty() && numeric(left) == 0)
                     : numericEquals(left, right));
-            case "+" -> strings ? generated(text(left) + text(right)) : arithmetic(numeric(left) + numeric(right), left, right);
-            case "-" -> strings ? generated(isString(left) && isString(right) ? text(left).replace(text(right), "") : text(left)) : arithmetic(numeric(left) - numeric(right), left, right);
-            case "*" -> isString(left) && STRING_FORMAT.matcher(text(left)).matches()
-                    ? format(text(left), text(right))
-                    : isString(left) ? new JsonPrimitive("") : isString(right) ? left : arithmetic(numeric(left) * numeric(right), left, right);
+            case "+" -> strings ? unquoted(concatenated(left) + concatenated(right))
+                    : arithmetic(operator, left, right);
+            case "-" -> isString(left) ? unquoted(text(left).replace(stringArgument(right), ""), true)
+                    : isString(right) ? left
+                    : arithmetic(operator, left, right);
+            case "*" -> isString(left) ? format(text(left), stringArgument(right))
+                    : isString(right) ? left
+                    : arithmetic(operator, left, right);
             case "/" -> {
                 if (isString(left) && isString(right) && !text(right).isEmpty()) {
                     yield syntax.divideStrings(text(left), text(right));
@@ -231,14 +232,18 @@ public final class UiExpressions {
                 if (isString(left) || isString(right)) {
                     throw new IllegalArgumentException("Unsupported UI string division");
                 }
-                yield arithmetic(numeric(left) / numeric(right), left, right);
+                yield arithmetic(operator, left, right);
             }
-            case "<" -> new JsonPrimitive(isString(left) && isString(right) ? stringOrder(left, right) < 0 : numeric(left) < numeric(right));
-            case ">" -> new JsonPrimitive(isString(left) && isString(right) ? stringOrder(left, right) > 0 : numeric(left) > numeric(right));
-            case "<=" -> new JsonPrimitive(isString(left) && isString(right) ? stringOrder(left, right) <= 0 : numeric(left) <= numeric(right));
-            case ">=" -> new JsonPrimitive(isString(left) && isString(right) ? stringOrder(left, right) >= 0 : numeric(left) >= numeric(right));
+            case "<" -> new JsonPrimitive(lessThan(left, right));
+            case ">" -> new JsonPrimitive(lessThan(right, left));
             default -> throw new IllegalArgumentException("Unsupported UI operator");
         };
+    }
+
+    private static boolean lessThan(final JsonElement left, final JsonElement right) {
+        if (isString(left) && isString(right)) return stringOrder(left, right) < 0;
+        if (isString(left) || isString(right)) return !truth(left) && truth(right);
+        return (float) numeric(left) < (float) numeric(right);
     }
 
     private static int stringOrder(final JsonElement left, final JsonElement right) {
@@ -250,52 +255,60 @@ public final class UiExpressions {
         return Integer.compare(a.length, b.length);
     }
 
-    /**
-     * Formats one string like printf: the precision keeps at most that many UTF-8 bytes, then the width pads on the
-     * left to that many bytes. A value at least as wide stays unchanged, which packs test with
-     * {@code ('%0700s' * #text) = #text}.
-     */
+    private static String concatenated(final JsonElement value) {
+        return integralOperand(value) ? text(value) : stringArgument(value);
+    }
+
+    private static String stringArgument(final JsonElement value) {
+        return value.isJsonPrimitive() && !value.getAsJsonPrimitive().isNumber() ? text(value) : "";
+    }
+
+    /** Only a precision such as %.3s limits the argument. Field widths do not add padding. */
     private static JsonElement format(final String format, final String value) {
-        final var matcher = STRING_FORMAT.matcher(format);
-        if (!matcher.matches()) {
-            throw new IllegalArgumentException("Unsupported UI string format");
+        final var precision = STRING_PRECISION.matcher(format);
+        if (!format.endsWith("s") || !precision.lookingAt()) return unquoted(value);
+        final int count;
+        try {
+            count = Integer.parseInt(precision.group(1));
+        } catch (final NumberFormatException tooLarge) {
+            // Any larger precision already includes every byte of a valid expression string.
+            return unquoted(value);
         }
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        if (matcher.group(3) != null) {
-            bytes = Arrays.copyOf(bytes, Math.min(Integer.parseInt(matcher.group(3)), bytes.length));
-        }
-        final String text = new String(bytes, StandardCharsets.UTF_8);
-        final int width = matcher.group(2) == null ? 0 : Integer.parseInt(matcher.group(2));
-        final int padding = width - bytes.length;
-        return generated(padding > 0 ? (matcher.group(1).isEmpty() ? " " : "0").repeat(padding) + text : text);
+        final byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        return unquoted(count < bytes.length ? new String(bytes, 0, count, StandardCharsets.UTF_8) : value);
     }
 
-    private static JsonElement generated(final String value) {
-        return unquoted(value, true);
+    private static JsonElement unquoted(final String value) {
+        return unquoted(value, false);
     }
 
-    private static JsonElement unquoted(final String value, final boolean generated) {
+    private static JsonElement unquoted(final String value, final boolean preserveMixedLabel) {
         if (value.length() > MAX_STRING_BYTES || value.getBytes(StandardCharsets.UTF_8).length > MAX_STRING_BYTES) {
             throw new IllegalArgumentException("UI expression string exceeds limits");
         }
+        // Stripping menu markers must not truncate mixed labels such as 1.16K or 12/35.
+        if (preserveMixedLabel) {
+            final var number = FLOAT_PREFIX.matcher(value);
+            if (number.find() && number.end() < value.length()) return new JsonPrimitive(value);
+        }
         final var integer = INTEGER_PREFIX.matcher(value);
-        // A generated label can start with digits. Only authored literals use the integer prefix.
-        if (generated ? integer.matches() : integer.find()) {
+        // The native reader tries an integer prefix before a float, even after a string operation.
+        if (integer.find()) {
             try {
                 return new JsonPrimitive(Integer.parseInt(integer.group().trim()));
-            } catch (final NumberFormatException invalid) {
-                throw new IllegalArgumentException("UI integer exceeds native bounds", invalid);
+            } catch (final NumberFormatException outOfRange) {
+                // A prefix outside the signed 32-bit range may still be a valid float.
             }
         }
-        if (FLOAT_VALUE.matcher(value).matches()) {
-            final float parsed = Float.parseFloat(value);
+        final var decimal = FLOAT_PREFIX.matcher(value);
+        if (decimal.find()) {
+            final float parsed = Float.parseFloat(decimal.group());
             if (Float.isFinite(parsed)) {
                 return new JsonPrimitive(parsed);
             }
         }
-        if (value.equals("true") || value.equals("false")) {
-            return new JsonPrimitive(Boolean.parseBoolean(value));
-        }
+        if (value.equalsIgnoreCase("true") || value.equalsIgnoreCase("yes")) return new JsonPrimitive(true);
+        if (value.equalsIgnoreCase("false") || value.equalsIgnoreCase("no")) return new JsonPrimitive(false);
         return new JsonPrimitive(value);
     }
 
@@ -321,6 +334,7 @@ public final class UiExpressions {
         if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()) {
             return value.getAsBoolean() ? 1 : 0;
         }
+        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) return value.getAsDouble();
         try {
             return Double.parseDouble(text(value));
         } catch (final NumberFormatException invalid) {
@@ -328,30 +342,36 @@ public final class UiExpressions {
         }
     }
 
-    private static JsonElement arithmetic(final double value, final JsonElement left, final JsonElement right) {
-        if (!Double.isFinite(value)) {
-            throw new IllegalArgumentException("Non-finite UI expression result");
+    private static JsonElement arithmetic(final String operator, final JsonElement left, final JsonElement right) {
+        // Integer operations wrap before either comparison converts the result to a float.
+        if (integralOperand(left) && integralOperand(right)) {
+            final int a = (int) numeric(left);
+            final int b = (int) numeric(right);
+            if (operator.equals("/") && b == 0) throw new IllegalArgumentException("UI division by zero");
+            return new JsonPrimitive(switch (operator) {
+                case "+" -> a + b;
+                case "-" -> a - b;
+                case "*" -> a * b;
+                case "/" -> a / b;
+                default -> throw new IllegalArgumentException("Unsupported UI arithmetic operator");
+            });
         }
-        final boolean integral = integralOperand(left) && integralOperand(right);
-        if (integral) {
-            if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("UI integer exceeds native bounds");
-            }
-            return new JsonPrimitive((int) value);
-        }
-        return new JsonPrimitive((float) value);
+        final float a = (float) numeric(left);
+        final float b = (float) numeric(right);
+        final float result = switch (operator) {
+            case "+" -> a + b;
+            case "-" -> a - b;
+            case "*" -> a * b;
+            case "/" -> a / b;
+            default -> throw new IllegalArgumentException("Unsupported UI arithmetic operator");
+        };
+        if (!Float.isFinite(result)) throw new IllegalArgumentException("Non-finite UI expression result");
+        return new JsonPrimitive(result);
     }
 
     private static boolean integralOperand(final JsonElement value) {
         return value.isJsonPrimitive() && (value.getAsJsonPrimitive().isBoolean()
-                || value.getAsJsonPrimitive().isNumber() && value.toString().matches("-?[0-9]+"));
-    }
-
-    private static JsonElement number(final double value) {
-        if (!Double.isFinite(value)) {
-            throw new IllegalArgumentException("Non-finite UI expression result");
-        }
-        return new JsonPrimitive(value);
+                || value.getAsJsonPrimitive().isNumber() && INTEGER_PREFIX.matcher(value.getAsString()).matches());
     }
 
     private void space() {

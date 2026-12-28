@@ -15,7 +15,10 @@ import net.pistonmaster.cubeconverter.model.element.Bone;
 import net.pistonmaster.cubeconverter.model.element.Cube;
 import net.pistonmaster.cubeconverter.util.element.Direction;
 import net.pistonmaster.cubeconverter.util.element.Vec2;
+import net.pistonmaster.cubeconverter.util.element.Vec3;
 import net.pistonmaster.cubeconverter.util.minecraft.Transformation;
+import org.joml.Matrix3f;
+import org.joml.Vector3f;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -37,6 +40,12 @@ public final class JavaItemModel extends Model {
     /** Optional texture bindings keyed by Bedrock material_instance. */
     private final Map<String, String> materialTextures = new LinkedHashMap<>();
     private float scale = 1;
+
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private Fit fit;
+
+    private record Fit(float scale, float originY, JsonArray guiScale) {}
 
     @Getter(AccessLevel.NONE)
     final JavaItemReader imported = new JavaItemReader();
@@ -102,23 +111,51 @@ public final class JavaItemModel extends Model {
         return new JavaBlockModel(json, List.copyOf(sources));
     }
 
+    /** Record the coordinate reduction used for Bedrock elements and any GUI fit that already includes it. */
+    public void compensateFit(float factor, boolean framedGui) {
+        if (!(factor > 0) || !Float.isFinite(factor) || !Float.isFinite(1 / factor))
+            throw new IllegalArgumentException("Expected a positive finite fitting factor");
+        scale = 1 / factor;
+        // Bedrock elements shrink around Y=0. Java's display transform scales around Y=8.
+        var gui = framedGui ? display.getAsJsonObject("gui") : null;
+        var guiScale = gui == null ? null : gui.getAsJsonArray("scale");
+        fit = new Fit(scale, 8 * (1 - factor), guiScale == null ? null : guiScale.deepCopy());
+    }
+
     /** Scale the exported model in all standard item display contexts, preserving authored transforms. */
     public JsonObject toJsonWithDisplayScale() {
         var json = toJson();
-        applyDisplayScale(json, scale);
+        applyDisplayScale(json, scale, fit);
         return json;
     }
 
+    /** Multiply each standard display scale by the given factor. Leave rotations and translations alone. */
     public static void applyDisplayScale(JsonObject model, float scale) {
+        applyDisplayScale(model, scale, null);
+    }
+
+    private static void applyDisplayScale(JsonObject model, float scale, Fit fit) {
         var contexts = model.has("display") ? model.getAsJsonObject("display") : new JsonObject();
         for (String name : List.of("firstperson_righthand", "firstperson_lefthand", "thirdperson_righthand",
                 "thirdperson_lefthand", "head", "gui", "ground", "fixed")) {
             var transform = contexts.has(name) ? contexts.getAsJsonObject(name) : new JsonObject();
-            var vector = new JsonArray(3);
-            vector.add(scale);
-            vector.add(scale);
-            vector.add(scale);
-            transform.add("scale", vector);
+            // Moving or rotating a framed icon leaves the automatic fit in its scale.
+            boolean framed = name.equals("gui") && fit != null && fit.guiScale != null
+                    && fit.guiScale.equals(transform.get("scale"));
+            float multiplier = framed ? scale / fit.scale : scale;
+            float originY = framed || fit == null ? 0 : fit.originY;
+            if (multiplier == 1 && originY == 0 && transform.has("scale")) continue;
+            var vector = transform.has("scale") ? GeometryCodecs.VEC3.decode(transform.get("scale")) : new Vec3(1, 1, 1);
+            vector.scale(multiplier);
+            transform.add("scale", GeometryCodecs.VEC3.encode(vector));
+            if (originY != 0) {
+                var rotation = new Vec3(transform.getAsJsonArray("rotation"));
+                var translation = new Vec3(transform.getAsJsonArray("translation"));
+                var offset = new Matrix3f().rotationXYZ((float) Math.toRadians(rotation.getX()),
+                        (float) Math.toRadians(rotation.getY()), (float) Math.toRadians(rotation.getZ()))
+                        .transform(new Vector3f(0, originY * vector.getY(), 0));
+                transform.add("translation", GeometryCodecs.VEC3.encode(translation.add(offset.x, offset.y, offset.z)));
+            }
             contexts.add(name, transform);
         }
         model.add("display", contexts);
@@ -159,6 +196,11 @@ public final class JavaItemModel extends Model {
             textures.addProperty(direction.getKey().name(), direction.getValue());
         }
         materialTextures.forEach((material, texture) -> textures.addProperty(new TextureReference.Material(material).key(), texture));
+        // A generated model has no parent to supply the particle sprite. Use a
+        // reference so texture variants can replace the binding without rewriting faces.
+        if (!json.has("textures") && !json.has("parent") && !textures.isEmpty()) {
+            textures.addProperty("particle", "#" + textures.keySet().iterator().next());
+        }
         return textures;
     }
 

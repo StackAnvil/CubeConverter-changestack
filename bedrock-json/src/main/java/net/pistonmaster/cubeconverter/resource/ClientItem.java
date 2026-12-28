@@ -21,8 +21,10 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import net.pistonmaster.cubeconverter.codec.CodecException;
+import net.pistonmaster.cubeconverter.codec.FormatVersion;
 import net.pistonmaster.cubeconverter.codec.JsonCodec;
 import net.pistonmaster.cubeconverter.codec.JsonDecoder;
+import net.pistonmaster.cubeconverter.codec.JsonInput;
 
 import java.util.Map;
 import java.util.function.Consumer;
@@ -32,19 +34,88 @@ import static net.pistonmaster.cubeconverter.codec.JsonCodecs.*;
 /** Client item properties. Keep every authored icon variant for resource lookup. */
 public record ClientItem(String identifier, Map<String, String> icons, String displayName,
                              boolean handEquipped, Cooldown cooldown, UseModifiers useModifiers) {
-    public record Cooldown(String category, float duration) {}
-    public record UseModifiers(float movementModifier, boolean emitVibrations, Float useDuration) {}
+    private static final JsonDecoder<FormatVersion> VERSION = BedrockCodecs.FORMAT_VERSION
+            .when(JsonObject.class::isInstance, BedrockCodecs.ENGINE_VERSION);
+    private static final FormatVersion COOLDOWNS = new FormatVersion(1, 20, 10);
+    private static final FormatVersion USE_SETTINGS = new FormatVersion(1, 20, 50);
+    private static final FormatVersion STRICT_NUMBERS = new FormatVersion(1, 21, 40);
+    private static final FormatVersion STRICT_NULLS = new FormatVersion(1, 26, 30);
+    private static final FormatVersion START_USING = new FormatVersion(1, 26, 30);
+    private static final FormatVersion NAMED_SOUNDS = new FormatVersion(1, 26, 50);
 
-    public static final JsonCodec<Cooldown> COOLDOWN = JsonCodec.object(
+    public enum CooldownType { USE, ATTACK }
+    public enum StartUsing { IF_FIRST, ALWAYS }
+
+    public record Cooldown(String category, float duration, CooldownType type) {
+        public Cooldown(String category, float duration) {
+            this(category, duration, CooldownType.USE);
+        }
+    }
+
+    public record UseModifiers(float movementModifier, boolean emitVibrations, Float useDuration,
+                               StartUsing startUsing, String startSound) {
+        public UseModifiers(float movementModifier, boolean emitVibrations, Float useDuration) {
+            this(movementModifier, emitVibrations, useDuration, StartUsing.IF_FIRST, null);
+        }
+    }
+
+    public static final JsonCodec<Cooldown> COOLDOWN = settings(JsonCodec.object(
             STRING.fieldOf("category", Cooldown::category),
             FLOAT.fieldOf("duration", Cooldown::duration),
-            Cooldown::new);
+            lowerCaseEnum(CooldownType.class).fieldOf("type", Cooldown::type).defaulted(CooldownType.USE),
+            Cooldown::new));
 
-    public static final JsonCodec<UseModifiers> USE_MODIFIERS = JsonCodec.object(
-            FLOAT.fieldOf("movement_modifier", UseModifiers::movementModifier).defaulted(1F),
+    private static final JsonCodec<StartUsing> TRIGGER = lowerCaseEnum(StartUsing.class);
+    private static final JsonCodec<StartUsing> START = JsonCodec.of(TRIGGER::encode, input ->
+            supports(input.context().formatVersion(), START_USING) ? TRIGGER.decode(input) : StartUsing.IF_FIRST);
+
+    private static final JsonCodec<String> START_SOUND = JsonCodec.of(STRING::encode, input -> {
+        String sound = STRING.decode(input);
+        if (supports(input.context().formatVersion(), NAMED_SOUNDS)) return sound;
+        String event = BedrockNames.lowercase(sound);
+        if (!LevelSoundEvents.NAMES.contains(event)) throw input.expected("level sound event");
+        return event;
+    });
+
+    public static final JsonCodec<UseModifiers> USE_MODIFIERS = settings(JsonCodec.object(
+            FLOAT.range(0F, 1F).fieldOf("movement_modifier", UseModifiers::movementModifier).defaulted(1F),
             BOOLEAN.fieldOf("emit_vibrations", UseModifiers::emitVibrations).defaulted(true),
-            FLOAT.optionalFieldOf("use_duration", UseModifiers::useDuration),
-            UseModifiers::new);
+            FLOAT.nonNegative().optionalFieldOf("use_duration", UseModifiers::useDuration),
+            START.fieldOf("start_using", UseModifiers::startUsing).defaulted(StartUsing.IF_FIRST),
+            START_SOUND.optionalFieldOf("start_sound", UseModifiers::startSound),
+            UseModifiers::new));
+
+    // Older component schemas omit null properties and allow numbers and booleans to mix.
+    private static <T> JsonCodec<T> settings(JsonCodec<T> fields) {
+        return JsonCodec.of(fields::encode, input -> {
+            var version = input.context().formatVersion();
+            if (supports(version, STRICT_NULLS)) return fields.decode(input);
+            if (input.required().isJsonNull()) return null;
+            boolean legacyNumbers = !supports(version, STRICT_NUMBERS);
+            var properties = new JsonObject();
+            for (var entry : input.object().entrySet()) {
+                String name = entry.getKey();
+                JsonElement value = entry.getValue();
+                if (value.isJsonNull()) continue;
+                properties.add(name, legacyNumbers ? legacyValue(name, value) : value);
+            }
+            return fields.decode(input.withValue(properties));
+        });
+    }
+
+    private static JsonElement legacyValue(String name, JsonElement value) {
+        if (!(value instanceof JsonPrimitive p)) return value;
+        return switch (name) {
+            case "emit_vibrations" -> p.isNumber() ? new JsonPrimitive(p.getAsDouble() != 0) : p;
+            case "duration", "use_duration", "movement_modifier" -> p.isBoolean()
+                    ? new JsonPrimitive(p.getAsBoolean() ? 1 : 0) : p;
+            default -> p;
+        };
+    }
+
+    private static boolean supports(FormatVersion version, FormatVersion since) {
+        return version == null || version.compareTo(since) >= 0;
+    }
 
     private static final JsonDecoder<String> VALUE = TEXT.primitiveOrDefault(null).wrappedOrDirect("value");
     private static final JsonDecoder<Map<String, String>> ICONS = STRING.membersWhere(ClientItem::isIconName)
@@ -75,14 +146,16 @@ public record ClientItem(String identifier, Map<String, String> icons, String di
 
     private static JsonDecoder<ClientItem> decoder(JsonDecoder<Cooldown> cooldown, JsonDecoder<UseModifiers> useModifiers) {
         return JsonDecoder.of(input -> {
-            var item = input.field("minecraft:item");
+            var version = input.get("format_version", VERSION, input.context().formatVersion());
+            var document = new JsonInput(input.value(), input.path(), input.context().withVersion(version));
+            var item = document.field("minecraft:item");
             var components = item.objectOrEmpty("components");
             return new ClientItem(item.field("description").get("identifier", STRING),
                     components.get("minecraft:icon", ICONS, Map.of()),
                     components.get("minecraft:display_name", VALUE, null),
                     Boolean.parseBoolean(components.get("minecraft:hand_equipped", VALUE, null)),
-                    components.get("minecraft:cooldown", cooldown, null),
-                    components.get("minecraft:use_modifiers", useModifiers, null));
+                    supports(version, COOLDOWNS) ? components.get("minecraft:cooldown", cooldown, null) : null,
+                    supports(version, USE_SETTINGS) ? components.get("minecraft:use_modifiers", useModifiers, null) : null);
         });
     }
 

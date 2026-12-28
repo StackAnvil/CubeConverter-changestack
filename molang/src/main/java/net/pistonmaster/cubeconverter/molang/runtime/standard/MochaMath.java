@@ -23,6 +23,7 @@
  */
 package net.pistonmaster.cubeconverter.molang.runtime.standard;
 
+import net.pistonmaster.cubeconverter.molang.MoLangMath;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import net.pistonmaster.cubeconverter.molang.runtime.value.NumberValue;
@@ -43,7 +44,8 @@ public final class MochaMath implements ObjectValue {
     public static final float PI = (float) Math.PI;
     public static final float E = (float) Math.E;
 
-    private static final double RADIAN = Math.toRadians(1);
+    private static final float RADIAN = PI / 180F;
+    private static final float DEGREE = 180F / PI;
 
     private static final Random RANDOM = new Random();
 
@@ -71,13 +73,13 @@ public final class MochaMath implements ObjectValue {
         setFunction("lerp", MochaMath::lerp);
         setFunction("lerprotate", MochaMath::lerpRotate);
         setFunction("ln",  MochaMath::log);
-        setFunction("max", Math::max);
-        setFunction("min", Math::min);
+        setFunction("max", MochaMath::max);
+        setFunction("min", MochaMath::min);
         setFunction("min_angle", MochaMath::minAngle);
         setFunction("mod", MochaMath::mod);
         setFunction("pow", MochaMath::pow);
         setFunction("random", MochaMath::random);
-        setFunction("random_integer", MochaMath::randomInteger);
+        setFunction("random_integer", (low, high) -> MoLangMath.randomInteger(low, high));
         setFunction("round", MochaMath::round);
         setFunction("sign", MochaMath::sign);
         setFunction("sin", MochaMath::sin);
@@ -114,33 +116,36 @@ public final class MochaMath implements ObjectValue {
         return (float) StrictMath.sqrt(a);
     }
 
-    private static float radify(float n) {
-        return (((n + 180) % 360) + 180) % 360;
-    }
-
     public static float acos(final float value) {
-        return (float) NumberValue.normalize(Math.acos(value) / RADIAN);
+        return (float) Math.acos(value) * DEGREE;
     }
 
     public static float asin(final float value) {
-        return (float) NumberValue.normalize(Math.asin(value) / RADIAN);
+        return (float) Math.asin(value) * DEGREE;
     }
 
     public static float atan(final float value) {
-        return (float) (Math.atan(value) / RADIAN);
+        return (float) Math.atan(value) * DEGREE;
     }
 
     public static float atan2(final float y, final float x) {
-        return (float) (Math.atan2(y, x) / RADIAN);
+        return (float) Math.atan2(y, x) * DEGREE;
     }
 
     public static float clamp(final float value, final float min, final float max) {
-        return Math.max(Math.min(value, max), min);
+        return MoLangMath.clamp(value, min, max);
     }
 
-    public static float copySign(float magnitude, final float sign) {
-        magnitude = Math.abs(magnitude);
-        return sign < 0 ? -magnitude : magnitude;
+    public static float min(final float first, final float second) {
+        return first < second ? first : second;
+    }
+
+    public static float max(final float first, final float second) {
+        return first > second ? first : second;
+    }
+
+    public static float copySign(final float magnitude, final float sign) {
+        return Math.copySign(magnitude, sign);
     }
 
     public static float cos(final float value) {
@@ -150,7 +155,7 @@ public final class MochaMath implements ObjectValue {
     // the sum of "amount" random numbers between low and high
     public static float dieRoll(final float amount, final float low, final float high) {
         float result = 0;
-        for (int i = 0; i < amount; i++) {
+        for (int i = 0; i < (int) amount; i++) {
             result += random(low, high);
         }
         return result;
@@ -158,9 +163,11 @@ public final class MochaMath implements ObjectValue {
 
     // the sum of "amount" random whole numbers from low to high, both included
     public static float dieRollInteger(final float amount, final float low, final float high) {
-        int result = 0;
-        for (int i = 0; i < amount; i++) {
-            result += randomInteger(low, high);
+        final float minimum = floor(low);
+        final float maximum = floor(high);
+        float result = 0;
+        for (int i = 0; i < (int) amount; i++) {
+            result += MoLangMath.randomInteger(minimum, maximum);
         }
         return result;
     }
@@ -172,7 +179,6 @@ public final class MochaMath implements ObjectValue {
     }
 
     public static float inverseLerp(final float start, final float end, final float lerp) {
-        if (start == end) return 0;
         return (lerp - start) / (end - start);
     }
 
@@ -180,31 +186,12 @@ public final class MochaMath implements ObjectValue {
         return start + lerp * (end - start);
     }
 
-    public static float lerpRotate(float start, float end, float lerp) {
-        start = radify(start);
-        end = radify(end);
-
-        if (start > end) {
-            // swap
-            float tmp = start;
-            start = end;
-            end = tmp;
-        }
-
-        float diff = end - start;
-        if (diff > 180F) {
-            return radify(end + lerp * (360F - diff));
-        } else {
-            return start + lerp * diff;
-        }
+    public static float lerpRotate(final float start, final float end, final float lerp) {
+        return MoLangMath.lerpRotate(start, end, lerp);
     }
 
-    public static float minAngle(float angle) {
-        while (angle > 180)
-            angle -= 360;
-        while (angle < -180)
-            angle += 360;
-        return angle;
+    public static float minAngle(final float angle) {
+        return MoLangMath.minAngle(angle);
     }
 
     public static float mod(final float a, final float b) {
@@ -224,9 +211,7 @@ public final class MochaMath implements ObjectValue {
     }
 
     public static float sign(final float value) {
-        if (value < 0) return -1;
-        if (value > 0) return 1;
-        return 0;
+        return MoLangMath.sign(value);
     }
 
     public static float sin(final float value) {

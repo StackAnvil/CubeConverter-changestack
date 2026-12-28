@@ -42,7 +42,11 @@ import static net.pistonmaster.cubeconverter.animation.ExpressionCodec.VEC3;
 import static net.pistonmaster.cubeconverter.codec.JsonCodecs.*;
 
 /** Views of authored components. The host compiles scripts and supplies evaluation defaults. */
-public record ParticleComponents(JsonObject components) {
+public record ParticleComponents(JsonObject components, String formatVersion) {
+    public ParticleComponents(JsonObject components) {
+        this(components, null);
+    }
+
     public enum RateKind { INSTANT, STEADY, MANUAL }
     public record Rate(RateKind kind, Expression count, Expression spawnRate, Expression maximum) {}
     public record Initialization(Expression creation, Expression update, Expression render) {}
@@ -252,12 +256,21 @@ public record ParticleComponents(JsonObject components) {
         return PARTICLE_LIFETIME.decode(input().objectOrEmpty("minecraft:particle_lifetime_expression"));
     }
 
+    public ParticleEvents.Emitter emitterEvents() {
+        return ParticleEvents.EMITTER.decode(input().objectOrEmpty("minecraft:emitter_lifetime_events"));
+    }
+
+    public ParticleEvents.Lifetime particleEvents() {
+        return ParticleEvents.LIFETIME.decode(input().objectOrEmpty("minecraft:particle_lifetime_events"));
+    }
+
     public LocalSpace localSpace() {
         var in = input().objectOrEmpty("minecraft:emitter_local_space");
         return new LocalSpace(in.flag("position"), in.flag("rotation"), in.flag("velocity"));
     }
 
     public ParticleBillboard billboard() {
-        return ParticleBillboard.DECODER.decode(input().objectOrEmpty("minecraft:particle_appearance_billboard"));
+        var input = input().field("minecraft:particle_appearance_billboard");
+        return ParticleBillboard.forEffect(input, formatVersion);
     }
 }

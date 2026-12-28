@@ -5,6 +5,7 @@ import { textureURL } from "./textures";
 import { prepare } from "./preview";
 import { mount } from "./scene";
 import { inputs } from "./actors";
+import { Studio } from "./runtime";
 
 function Sound({ samples, pack }: { samples: Sample[]; pack: Pack }) {
   const [index, select] = useState(0),
@@ -214,6 +215,61 @@ function Skin({ skin, pack }: { skin: Document; pack: Pack }) {
 }
 const number = (x: unknown, fallback: number) =>
   Number.isFinite(Number(x)) ? Number(x) : fallback;
+const maxParticles = 300;
+
+type ParticleColor = [number, number, number, number];
+const white: ParticleColor = [1, 1, 1, 1];
+
+// Crop once at preview resolution, keeping transparent texels out of the tint.
+function particleSprite(
+  image: HTMLImageElement,
+  uv: Document | undefined,
+  width: number,
+  height: number,
+  gray: boolean,
+  cutout: boolean,
+) {
+  const sprite = new OffscreenCanvas(width, height);
+  const ctx = sprite.getContext("2d")!;
+  const flipbook = uv?.flipbook;
+  const origin = flipbook ? flipbook.base_UV : uv?.uv;
+  const size = flipbook ? flipbook.size_UV : uv?.uv_size;
+  const sx = image.width / number(uv?.texture_width, image.width);
+  const sy = image.height / number(uv?.texture_height, image.height);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(
+    image,
+    number(origin?.[0], 0) * sx,
+    number(origin?.[1], 0) * sy,
+    number(size?.[0], flipbook ? 1 : image.width / sx) * sx,
+    number(size?.[1], flipbook ? 1 : image.height / sy) * sy,
+    0,
+    0,
+    width,
+    height,
+  );
+  const { data } = ctx.getImageData(0, 0, width, height);
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[gray ? i : i + 3];
+    data[i + 3] = cutout ? (alpha < 128 ? 0 : 255) : alpha;
+  }
+  const frames = new Map<ParticleColor, OffscreenCanvas>();
+  const pixels = new ImageData(width, height);
+  return (tint = white) => {
+    const cached = frames.get(tint);
+    if (cached) return cached;
+    // Keep hot frames and draw overflow tints into the original scratch canvas.
+    const frame = frames.size < maxParticles ? new OffscreenCanvas(width, height) : sprite;
+    pixels.data.set(data);
+    for (let channel = 0; channel < 3; channel++) {
+      for (let i = channel; i < data.length; i += 4) pixels.data[i] *= tint[channel];
+    }
+    frame.getContext("2d")!.putImageData(pixels, 0, 0);
+    if (frame !== sprite) frames.set(tint, frame);
+    return frame;
+  };
+}
+
 function Particles({ effect, pack }: { effect: Document; pack: Pack }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [rate, set] = useState(1);
@@ -232,60 +288,81 @@ function Particles({ effect, pack }: { effect: Document; pack: Pack }) {
     const count = Math.max(
       1,
       Math.min(
-        300,
-        number(steady?.max_particles, 300),
+        maxParticles,
+        number(steady?.max_particles, maxParticles),
         Math.ceil(number(steady?.spawn_rate, 16) * age),
       ),
     );
     const speed = number(get("particle_initial_speed"), 1);
     const gravity = number(get("particle_motion_dynamic")?.linear_acceleration?.[1], 0);
     const tint = get("particle_appearance_tinting")?.color;
-    const colors = Object.values(tint?.gradient ?? [tint]).filter(
-      (s): s is string => typeof s === "string" && /^#[a-f0-9]{6}$/i.test(s),
-    );
-    const uv = bill?.uv,
-      texture = textureURL(
-        pack,
-        String(effect.description?.basic_render_parameters?.texture ?? ""),
-      ),
-      image = new Image();
-    if (texture) image.src = texture;
-    const radius = Math.min(64, Math.max(1, number(bill?.size?.[0], 0.07) * 60));
+    const colors: ParticleColor[] =
+      tint == null ? [] : JSON.parse(Studio.particleColors(JSON.stringify(tint)));
+    const render = effect.description?.basic_render_parameters;
+    const cutout = render?.material === "particles_alpha";
+    const texture = textureURL(pack, String(render?.texture ?? ""));
+    const image = new Image();
+    let sprite: ReturnType<typeof particleSprite> | undefined;
+    const authoredWidth = number(bill?.size?.[0], 0.07);
+    const authoredHeight = number(bill?.size?.[1] ?? bill?.size?.[0], 0.07);
+    const scale = authoredWidth > 0 && authoredHeight > 0
+      ? Math.min(120, 128 / Math.max(authoredWidth, authoredHeight))
+      : 0;
+    const width = authoredWidth * scale;
+    const height = authoredHeight * scale;
     let frame = 0,
       last = performance.now();
     function draw(now: number) {
-      elapsed.current += Math.max(0, now - last) * 0.001 * rate;
+      if (!paused) elapsed.current += Math.max(0, now - last) * 0.001 * rate;
       last = now;
       ctx.clearRect(0, 0, 720, 360);
+      if (!scale) return;
+      ctx.imageSmoothingEnabled = !cutout;
       for (let i = 0; i < count; i++) {
         const t = (elapsed.current + (age * i) / count) % age,
           angle = i * 2.4;
         const x = 360 + Math.sin(angle) * t * speed * 55,
           y = 284 - 64 * (t * speed * (0.6 + 0.4 * Math.cos(angle)) + (gravity * t * t) / 2);
-        ctx.globalAlpha = Math.min(1, (1 - t / age) * 4);
-        if (image.naturalWidth) {
-          const sx = image.width / number(uv?.texture_width, image.width),
-            sy = image.height / number(uv?.texture_height, image.height);
-          ctx.drawImage(
-            image,
-            number(uv?.uv?.[0], 0) * sx,
-            number(uv?.uv?.[1], 0) * sy,
-            number(uv?.uv_size?.[0], image.width / sx) * sx,
-            number(uv?.uv_size?.[1], image.height / sy) * sy,
-            x,
-            y,
-            radius * 2,
-            radius * 2,
-          );
-          ctx.globalAlpha *= 0.55;
+        const color = colors[Math.floor((t / age) * colors.length)];
+        // particles_alpha tests the texture alone and writes opaque color for surviving pixels.
+        ctx.globalAlpha = cutout ? 1 : Math.min(1, (1 - t / age) * 4) * (color?.[3] ?? 1);
+        if (sprite) {
+          ctx.drawImage(sprite(color), x, y, width, height);
+        } else {
+          ctx.fillStyle = color
+            ? `rgb(${color[0] * 255} ${color[1] * 255} ${color[2] * 255})`
+            : "#ffbb67";
+          ctx.fillRect(x, y, width, height);
         }
-        ctx.fillStyle = colors[Math.floor((t / age) * colors.length)] ?? "#ffbb67";
-        ctx.fillRect(x, y, radius * 2, radius * 2);
       }
       if (!paused) frame = requestAnimationFrame(draw);
     }
-    frame = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(frame);
+    function start() {
+      last = performance.now();
+      draw(last);
+      ctx.canvas.setAttribute("aria-busy", "false");
+    }
+    if (texture && scale > 0) {
+      ctx.canvas.setAttribute("aria-busy", "true");
+      image.onload = () => {
+        sprite = particleSprite(
+          image,
+          bill?.uv,
+          // Only the backing canvas needs integral dimensions.
+          Math.ceil(width),
+          Math.ceil(height),
+          !!pack.singleChannel?.has(texture),
+          cutout,
+        );
+        start();
+      };
+      image.onerror = start;
+      image.src = texture;
+    } else start();
+    return () => {
+      image.onload = image.onerror = null;
+      cancelAnimationFrame(frame);
+    };
   }, [effect, rate, pack, paused]);
   return (
     <>

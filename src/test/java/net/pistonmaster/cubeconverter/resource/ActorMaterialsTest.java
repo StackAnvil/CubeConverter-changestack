@@ -35,7 +35,7 @@ class ActorMaterialsTest {
     @Test void lastMatchingBoneRuleWins() {
         var rules = new LinkedHashMap<String,String>();
         rules.put("*", "base");
-        rules.put("arm.*", "glow");
+        rules.put("ARM.*", "glow");
         assertEquals(Map.of("base", Set.of("arm1"), "glow", Set.of("arm.L")),
                 BoneMaterials.partition(List.of("arm1","arm.L"), rules));
     }

@@ -82,7 +82,7 @@ public final class ControllerPlayback {
             if (engine.value(transition.condition()) == 0) continue;
             if (!current.equals(transition.target())) {
                 run(state.exit(), engine);
-                outgoing = state.blend() > 0 ? current : null;
+                outgoing = state.blend() > 0 || state.outgoingWeight(0) > 0 ? current : null;
                 elapsed = 0;
                 current = transition.target();
                 run(controller.states().get(current).entry(), engine);
@@ -95,9 +95,9 @@ public final class ControllerPlayback {
         var animations = new ArrayList<Weighted>();
         if (outgoing != null) {
             var previous = controller.states().get(outgoing);
-            if (elapsed >= previous.blend()) outgoing = null;
+            oldWeight = previous.outgoingWeight(elapsed);
+            if (oldWeight == 0) outgoing = null;
             else {
-                oldWeight = previous.outgoingWeight(elapsed);
                 shortest = previous.shortestPath();
                 sample(previous, oldWeight, engine, variables, animations);
             }
@@ -111,11 +111,17 @@ public final class ControllerPlayback {
     public static <E extends Exception> void sample(State state, float weight,
             Molang.Numbers<E> engine, BiConsumer<String, Float> variables, List<Weighted> output) throws E {
         if (weight == 0) return;
+        applyVariables(state, engine, variables);
+        for (var animation : state.animations())
+            output.add(new Weighted(animation.name(), weight * engine.value(animation.weight())));
+    }
+
+    /** Bind the state variables before a host evaluates and plays each child in turn. */
+    public static <E extends Exception> void applyVariables(State state, Molang.Numbers<E> engine,
+            BiConsumer<String, Float> variables) throws E {
         for (var entry : state.variables().entrySet()) {
             var variable = entry.getValue();
             variables.accept(entry.getKey(), variable.remap(engine.value(variable.input())));
         }
-        for (var animation : state.animations())
-            output.add(new Weighted(animation.name(), weight * engine.value(animation.weight())));
     }
 }

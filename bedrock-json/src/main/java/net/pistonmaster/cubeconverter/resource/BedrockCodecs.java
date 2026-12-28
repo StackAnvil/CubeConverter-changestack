@@ -11,6 +11,7 @@ import net.pistonmaster.cubeconverter.util.element.Direction;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -77,14 +78,15 @@ public final class BedrockCodecs {
         int size = in.value().isJsonNull() ? 0 : in.value().getAsInt();
         return size > 0 ? size : DEFAULT_TEXTURE_SIZE;
     });
-    public static final JsonCodec<String> ROTATION_AXIS = STRING.validate(
+    private static final JsonCodec<String> LOWER_CASE = STRING.xmap(s -> s.toLowerCase(Locale.ROOT), s -> s);
+    public static final JsonCodec<String> ROTATION_AXIS = LOWER_CASE.validate(
             axis -> axis.length() == 1 && "xyz".contains(axis), "Expected x, y or z rotation");
     public static final JsonCodec<Direction> DIRECTION = JsonCodecs.lowerCaseEnum(Direction.class);
     public static final JsonDecoder<Float> WEIGHT = NUMBER.validate(weight -> weight >= 0, "Negative weight");
     public static final JsonCodec<Float> FLOAT_KEY = STRING.xmap(Float::parseFloat, value -> Float.toString(value))
             .validate(Float::isFinite, "Expected finite numeric key");
     public static final JsonCodec<Float> TIME = FLOAT_KEY.validate(time -> time >= 0, "Negative time");
-    public static final JsonCodec<String> INTERPOLATION = STRING.validate(
+    public static final JsonCodec<String> INTERPOLATION = LOWER_CASE.validate(
             mode -> mode.equals("linear") || mode.equals("catmullrom"), "Unknown interpolation");
 
     private static final JsonCodec<Color> CHANNELS = FLOAT.range(0F, 1F).listOfSize(3).xmap(

@@ -70,9 +70,28 @@ class MoLangCompiledEvaluationTest {
         "{ v.scoped = 9; }; return v.scoped;",
         "v.zero ? { return 5; } : { v.after = 1; }; return 2;",
         "v.fn = q.answer; return v.fn;",
-        "q.missing_query(1) + q.answer()",
+        "q.missing_query(1) + q.answer(0)",
         "v.a = v.a * 1.5; v.a = v.a - 0.25; return v.a;"
     );
+
+    @Test
+    void truncatesClampsAndWrapsIndicesAndStillEvaluatesAnEmptyArrayIndex() throws Exception {
+        final ArrayValue values = ArrayValue.of(Value.of(4), Value.of(7), Value.of(9));
+        assertEquals(4F, values.get(Value.of(-2)).getAsNumber());
+        assertEquals(7F, values.get(Value.of(4.99F)).getAsNumber());
+        assertEquals(0F, ArrayValue.of().get(Value.of(0)).getAsNumber());
+
+        final var script = MoLangEngine.parse("v.n=0; v.x=array.empty[v.n=v.n+1]; "
+                + "return array.values[-2] + array.values[4.99] + v.n + v.x;");
+        for (final var program : List.of(script, new ArrayList<>(script))) {
+            final Scope scope = Scope.standard();
+            final MutableObjectBinding arrays = new MutableObjectBinding();
+            arrays.set("empty", ArrayValue.of());
+            arrays.set("values", values);
+            scope.set("array", arrays);
+            assertEquals(12F, MoLangEngine.eval(scope, program).getAsNumber());
+        }
+    }
 
     @Test
     void compiledClosuresMatchTheInterpreterForLoweredForms() throws Exception {
@@ -115,6 +134,50 @@ class MoLangCompiledEvaluationTest {
             return "function";
         }
         return value == null ? "null" : value.getClass().getSimpleName();
+    }
+
+    @Test
+    void channelValuesApplyOnlyToTheExpressionThatSuppliedThem() throws Exception {
+        final Scope scope = Scope.standard();
+        scope.set("this", NumberValue.of(3));
+        final var channel = MoLangEngine.parse("this*2");
+        for (final var evaluation : List.of(MoLangEngine.createReusableEvaluation(scope),
+                MoLangEngine.createGroupEvaluation(scope), MoLangEngine.createEvaluation(scope))) {
+            assertEquals(14, evaluation.number(channel, 7));
+            assertEquals(6, evaluation.eval(channel).getAsNumber());
+            assertEquals(10, evaluation.eval(new ArrayList<>(channel), 5).getAsNumber());
+            evaluation.restart();
+            assertEquals(6, evaluation.number(channel));
+        }
+    }
+
+    @Test
+    void liveEvaluatorsFollowMathRebindingsAtGroupBoundaries() throws Exception {
+        final var expression = MoLangEngine.parse("math.factor + math.abs(v.n)");
+        for (final Scope scope : List.of(Scope.create(), new Revisioned())) {
+            final MutableObjectBinding variables = new MutableObjectBinding();
+            variables.set("n", NumberValue.of(-2));
+            scope.set("v", variables);
+            final MutableObjectBinding first = new MutableObjectBinding();
+            first.set("factor", NumberValue.of(3));
+            scope.set("math", first);
+            final var reusable = MoLangEngine.createReusableEvaluation(scope);
+            final var group = MoLangEngine.createGroupEvaluation(scope);
+            final var snapshot = MoLangEngine.createEvaluation(scope);
+            assertEquals(5, reusable.number(expression));
+            assertEquals(5, group.number(expression));
+            final MutableObjectBinding second = new MutableObjectBinding();
+            second.set("factor", NumberValue.of(7));
+            scope.set("math", second);
+            group.restart();
+            assertEquals(9, reusable.number(expression));
+            assertEquals(9, group.eval(new ArrayList<>(expression)).getAsNumber());
+            assertEquals(5, snapshot.number(expression));
+            scope.set("math", null);
+            assertEquals(MoLangEngine.eval(scope, expression).getAsNumber(), reusable.number(expression));
+            scope.set("math", first);
+            assertEquals(5, reusable.number(expression));
+        }
     }
 
     @Test
@@ -169,6 +232,32 @@ class MoLangCompiledEvaluationTest {
         final var evaluation = MoLangEngine.createReusableEvaluation(scope);
         assertEquals(6, evaluation.eval(MoLangEngine.parse("v.Speed = v.SPEED * 2; return v.speed;")).getAsNumber());
         assertEquals(6, members.get("speed").getAsNumber());
+    }
+
+    @Test
+    void numericReadsOfStoredStringsUseBedrocksBinary32Payload() throws Exception {
+        for (final var entry : Map.of("abc", 0x6bafadcb, "hello", 0xbdbdd4c7, "😀", 0x3c90765a, "", 0).entrySet()) {
+            final var program = MoLangEngine.parse("v.name='" + entry.getKey() + "';return v.name+v.zero;");
+            for (final var expressions : List.of(program, new ArrayList<>(program))) {
+                final var scope = Scope.standard();
+                MoLangEngine.eval(scope, "v.zero=0;");
+                final float number = MoLangEngine.createReusableEvaluation(scope).number(expressions);
+                assertEquals(entry.getValue().intValue(), Float.floatToRawIntBits(number), entry.getKey());
+            }
+        }
+    }
+
+    @Test
+    void equalityUsesTheEmbeddedOperandOrTheSecondRuntimeValuesType() throws Exception {
+        final String setup = "v.s='abc';v.n=11513291*math.pow(2,65);";
+        for (final String condition : List.of("v.s==v.n", "v.n!=v.s", "'abc'!=v.n", "v.n!='abc'",
+                "v.s==11513291*math.pow(2,65)", "11513291*math.pow(2,65)==v.s",
+                "v.s/1!='abc'", "''==0", "0==''", "'0'!=0")) {
+            final var program = MoLangEngine.parse(setup + "return " + condition + ";");
+            for (final var expressions : List.of(program, new ArrayList<>(program))) {
+                assertEquals(1F, MoLangEngine.eval(Scope.standard(), expressions).getAsNumber(), condition);
+            }
+        }
     }
 
     private static Map<String, String> variables(final Scope scope) {

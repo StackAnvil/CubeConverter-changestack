@@ -30,4 +30,14 @@ class ModelCompositionTest {
         part.bones().get(0).setParent("root");
         assertThrows(IllegalArgumentException.class, () -> ModelComposition.attach(base, part, "hat.", "root"));
     }
+
+    @Test void attachesToTheDeclaredBoneByAsciiName() {
+        var base = BedrockGeometryParser.parse("""
+                {"geometry.test":{"texturewidth":16,"textureheight":16,"bones":[{"name":"NÖde"}]}}
+                """).get(0);
+        var part = FittingTest.model();
+        var result = ModelComposition.attach(base, part, "hat.", "nÖDE");
+        assertEquals("NÖde", result.bones().get(1).getParent());
+        assertThrows(IllegalArgumentException.class, () -> ModelComposition.attach(base, part, "hat.", "nöde"));
+    }
 }

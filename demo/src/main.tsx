@@ -95,11 +95,12 @@ function App() {
   const [sound, setSound] = useState(false);
   const [anchor, setAnchor] = useState("");
   const [manual, setManual] = useState(false);
-  const [slot, setSlot] = useState("slot.weapon.mainhand");
+  const [selectedSlot, setSlot] = useState("slot.weapon.mainhand");
   const [binding, setBinding] = useState("");
   const [bound, setBound] = useState("");
   const [composition, setComposition] = useState<{ index: number; parent: string }[]>();
   const [equipment, equip] = useState(-1);
+  const slot = equipment === 0 ? "slot.weapon.mainhand" : selectedSlot;
   const [layer, setLayer] = useState("");
   const [angle, setAngle] = useState(0);
   const [event, setEvent] = useState("");
@@ -114,7 +115,7 @@ function App() {
   const [session, setSession] = useState<{
     java: Model;
     preview: Preview;
-    setup?: string;
+    setup?: { scripts: string; slot: string };
     item?: { part: Preview; actor: ReturnType<typeof actorFor> };
     scenes: Scene[];
     display: Display;
@@ -241,7 +242,8 @@ function App() {
       setState(pose.state);
       setLayer(display.summary());
       setEvent(effectLabel(pose));
-      setSession({ preview, java, scenes, display, duration, sampled });
+      const setup = { scripts: "[]", slot: "" };
+      setSession({ preview, java, scenes, display, duration, sampled, setup });
       setStatus("");
     }
     start().catch((e) => {
@@ -272,12 +274,14 @@ function App() {
     setBinding("");
     setBound("");
     owner.display.equip(anchor || owner.display.anchors()[0]);
-    function setup(scripts: string) {
-      if ((owner.setup ?? "[]") === scripts) return;
-      owner.setup = scripts;
-      owner.java.equip(scripts);
+    function setup(scripts: string, equippedSlot = "") {
+      if (owner.setup?.scripts === scripts && owner.setup.slot === equippedSlot) return;
+      // A failed sample leaves the viewer and the displayed frame on different slots.
+      owner.setup = undefined;
+      owner.java.equip(scripts, equippedSlot);
       const pose = owner.java.sample(owner.sampled.time, speed, owner.sampled.inputs);
       owner.display.update(pose, owner.sampled.time);
+      owner.setup = { scripts, slot: equippedSlot };
       setLayer(owner.display.summary());
       setState(pose.state);
       setEvent(effectLabel(pose));
@@ -300,13 +304,14 @@ function App() {
         true,
       );
       if (!active) return;
+      part.java.owner(owner.java);
       const bone = part.java.itemBone(slot, firstPerson);
       const anchors = owner.display.anchors();
       const resolved =
         bone && anchors.find((a) => a.toLowerCase() === ("Bone · " + bone).toLowerCase());
       const target = anchor || resolved || anchors[0];
       if (!target) return setup("[]");
-      setup(part.java.setup());
+      setup(part.java.setup(), slot);
       const time = owner.sampled.time;
       const frame = part.java.sample(
         time,
@@ -320,7 +325,7 @@ function App() {
       setBound(target);
       setBinding(frame.item ?? "");
       owner.item = { part, actor: itemActor };
-      owner.display.equip(target, part, equipment === 0 ? 4 : 0);
+      owner.display.equip(target, part, equipment === 0 ? 4 : 0, slot);
       owner.display.item(frame);
       if (frame.effects.length) setEvent(effectLabel(frame));
     }
@@ -556,7 +561,10 @@ function App() {
                   <input
                     type="checkbox"
                     checked={follow}
-                    onChange={(e) => setFollow(e.target.checked)}
+                    onChange={(e) => {
+                      setFollow(e.target.checked);
+                      if (e.target.checked) setManual(false);
+                    }}
                   />{" "}
                   Follow render controllers
                 </label>

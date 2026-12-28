@@ -1,7 +1,8 @@
 import { strFromU8, strToU8, zipSync, unzipSync } from "fflate";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { Viewer } from "../src/runtime";
+import { prepare } from "../src/preview";
 import { textureURL } from "../src/textures";
 import { read, release, type Pack } from "../src/files";
 
@@ -17,6 +18,158 @@ test("flat texture fallback honors explicit PNG and TGA references", () => {
   expect(textureURL(pack, "textures/foo.png")).toBe("png");
   expect(textureURL(pack, "textures/foo.tga")).toBe("tga");
   expect(textureURL(pack, "textures/foo")).toBeUndefined();
+});
+
+test.describe("layered actor packs", () => {
+  const base = { uuid: "00000000-0000-0000-0000-000000000001", version: [1, 0, 0] };
+  const top = { uuid: "00000000-0000-0000-0000-000000000002", version: [1, 0, 0] };
+  const json = (document: object) => strToU8(JSON.stringify(document));
+  const pack = (entries: Record<string, Uint8Array>) =>
+    new File([zipSync(entries).slice()], "test.mcpack");
+
+  test("an entity in the upper pack keeps unrelated attachable overrides in pack order", async () => {
+    const item = (skin: string) =>
+      json({
+        format_version: "1.10.0",
+        "minecraft:attachable": {
+          description: { identifier: "demo:item", textures: { skin } },
+        },
+      });
+    const lower = pack({
+      "manifest.json": json({ format_version: 2, header: base }),
+      "attachables/base.json": item("base"),
+    });
+    const upper = pack({
+      "manifest.json": json({ format_version: 2, header: top, dependencies: [base] }),
+      "attachables/override.json": item("override"),
+      "entity/actor.json": json({
+        format_version: "1.10.0",
+        "minecraft:client_entity": { description: { identifier: "demo:actor" } },
+      }),
+    });
+    const data = await read([upper, lower]);
+    try {
+      expect(data.stack?.problems).toEqual([]);
+      const selected = data.library?.actors.find((a) => a["minecraft:attachable"]);
+      expect(selected?.["minecraft:attachable"]?.description.textures?.skin).toBe("override");
+    } finally {
+      release(data);
+    }
+  });
+
+  test("the top manifest selects actor versions before a path override hides the base file", async () => {
+    const actor = (version: string, skin: string) =>
+      json({
+        format_version: "1.10.0",
+        "minecraft:client_entity": {
+          description: { identifier: "demo:actor", min_engine_version: version, textures: { skin } },
+        },
+      });
+    const lower = pack({
+      "manifest.json": json({ format_version: 2, header: { ...base, min_engine_version: [1, 26, 60] } }),
+      "entity/actor.json": actor("1.21.40", "current"),
+      "entity/older.json": actor("1.10.0", "older"),
+    });
+    for (const [patch, expected] of [[39, "older"], [40, "current"], [41, "newer"]] as const) {
+      const upper = pack({
+        "manifest.json": json({
+          format_version: 2,
+          header: { ...top, min_engine_version: [1, 21, patch] },
+          dependencies: [base],
+        }),
+        "entity/actor.json": actor("1.21.41", "newer"),
+      });
+      const data = await read([upper, lower]);
+      try {
+        expect(data.stack?.problems).toEqual([]);
+        const selected = data.library?.actors[0]["minecraft:client_entity"]?.description;
+        expect.soft(selected?.textures?.skin).toBe(expected);
+      } finally {
+        release(data);
+      }
+    }
+  });
+});
+
+test("the viewer binds setting defaults from each pack before actor initialization", async () => {
+  const base = { uuid: "00000000-0000-0000-0000-000000000001", version: "1.0.0" };
+  const top = { uuid: "00000000-0000-0000-0000-000000000002", version: "1.0.0" };
+  const json = (document: object) => strToU8(JSON.stringify(document));
+  const pack = (entries: Record<string, Uint8Array>) =>
+    new File([zipSync(entries).slice()], "test.mcpack");
+  const data = await read([
+    pack({
+      "manifest.json": json({
+        format_version: 3,
+        header: top,
+        dependencies: [base],
+        settings: [
+          { type: "toggle", name: "test:on", text: "On", default: true },
+          {
+            type: "multiselect",
+            name: "test:colors",
+            text: "Colors",
+            options: [
+              { name: "red", text: "Red" },
+              { name: "blue", text: "Blue" },
+            ],
+            defaults: ["blue"],
+          },
+        ],
+      }),
+      "entity/test.json": json({
+        format_version: "1.26.0",
+        "minecraft:client_entity": {
+          description: {
+            identifier: "test:actor",
+            geometry: { default: "geometry.test" },
+            scripts: {
+              initialize: [
+                "v.height=q.is_pack_setting_enabled('test:on')?q.get_pack_setting('test:level'):0;",
+              ],
+            },
+          },
+        },
+      }),
+    }),
+    pack({
+      "manifest.json": json({
+        format_version: 3,
+        header: base,
+        settings: [
+          { type: "toggle", name: "test:on", text: "On", default: false },
+          {
+            type: "slider",
+            name: "test:level",
+            text: "Level",
+            min: 1,
+            max: 5,
+            step: 1,
+            default: 3,
+          },
+        ],
+      }),
+      "models/entity/test.geo.json": json({
+        format_version: "1.12.0",
+        "minecraft:geometry": [
+          {
+            description: { identifier: "geometry.test", texture_width: 16, texture_height: 16 },
+            bones: [{ name: "arm", cubes: [{ origin: [0, 0, 0], size: [1, 1, 1], uv: [0, 0] }] }],
+          },
+        ],
+      }),
+    }),
+  ]);
+  try {
+    const { java } = await prepare(data, 0, 0, true, true);
+    java.sample(0, 0, {});
+    expect(java.evaluate("v.height", 0)).toBe(3);
+    expect(java.evaluate("q.get_pack_setting('test:on')", 0)).toBe(0);
+    expect(java.evaluate("q.is_pack_setting_selected('test:colors','blue')", 0)).toBe(1);
+    expect(java.evaluate("q.is_pack_setting_selected('test:colors','red')", 0)).toBe(0);
+  } finally {
+    release(data);
+  }
 });
 
 test("a broken MCB entry leaves sibling models and layer-aware textures usable", async () => {
@@ -62,8 +215,83 @@ test("pack textures resolve JPEG extensions without guessing another directory",
   }
 });
 
-test("compiled poses retain their matrices across animation samples", () => {
-  const viewer = new Viewer(
+test("only single-channel textures use intensity for opacity and mesh extrusion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const json = (value: unknown) => strToU8(JSON.stringify(value));
+  const image = (data: string) => Buffer.from(data, "base64");
+  // Each image is black. The keyed PNG makes gray 128 transparent, and the palette is RGB.
+  const keys = ["gray", "keyed", "gray", "palette", "tga", "keyed", "jpeg"];
+  const files = zipSync({
+    "textures/gray.png": image("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="),
+    "textures/keyed.png": image("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAAAnRSTlMAgJsrThgAAAAKSURBVHicY2AAAAACAAFIr6RxAAAAAElFTkSuQmCC"),
+    "textures/palette.png": image("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAABlBMVEUAAAD///+l2Z/dAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="),
+    "textures/tga.tga": new Uint8Array([0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 8, 32, 0]),
+    "textures/jpeg.jpg": image(
+      "/9j/4AAQSkZJRgABAgAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcp" +
+        "LDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAQABABAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgED" +
+        "AwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RF" +
+        "RkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJ" +
+        "ytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APn+iiiv/9k=",
+    ),
+    // A black and a white sample should extrude one voxel.
+    "textures/icon.png": image("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII="),
+    "shape.json": json({
+      format_version: "1.21.0",
+      "minecraft:geometry": [{
+        description: { identifier: "geometry.gray", texture_width: 2, texture_height: 1 },
+        bones: [
+          { name: "body", cubes: [{ origin: [-2, 0, -2], size: [4, 4, 4], uv: [0, 0] }] },
+          { name: "sprite", texture_meshes: [{ texture: "icon" }] },
+        ],
+      }],
+    }),
+    "actor.json": json({
+      "minecraft:client_entity": {
+        description: {
+          identifier: "test:gray",
+          geometry: { default: "geometry.gray" },
+          textures: Object.fromEntries([...keys, "icon"].map((key) => [key, "textures/" + key])),
+          materials: { default: "entity_alphatest" },
+          render_controllers: ["controller.render.gray"],
+        },
+      },
+    }),
+    "render.json": json({
+      render_controllers: {
+        "controller.render.gray": {
+          geometry: "Geometry.default",
+          arrays: { textures: { "Array.images": keys.map((key) => "Texture." + key) } },
+          part_visibility: [{ body: "q.variant != 0" }, { sprite: "0" }],
+          textures: ["Array.images[q.variant]"],
+          materials: [{ "*": "Material.default" }],
+        },
+      },
+    }),
+  });
+  await page.locator("input[type=file]").setInputFiles({
+    name: "gray.zip",
+    mimeType: "application/zip",
+    buffer: Buffer.from(files),
+  });
+  const canvas = page.locator("canvas");
+  const layers = page.getByLabel("Rendered layers");
+  await expect(layers).toContainText("textures/gray");
+  await page.getByRole("button", { name: "Actor inputs" }).click();
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  const empty = await canvas.screenshot();
+  for (const key of keys.slice(1)) {
+    await page.getByRole("slider", { name: "Variant" }).press("ArrowRight");
+    await expect(layers).toContainText("textures/" + key);
+    const hidden = key !== "keyed" && key !== "palette";
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
+    expect((await canvas.screenshot()).equals(empty), key).toBe(hidden);
+  }
+  await expect(page.locator("small")).toContainText("2 cubes");
+});
+
+function armViewer() {
+  return new Viewer(
     JSON.stringify({
       format_version: "1.12.0",
       "minecraft:geometry": [
@@ -75,6 +303,57 @@ test("compiled poses retain their matrices across animation samples", () => {
     }),
     0,
   );
+}
+
+test("Molang uses float intermediates when selecting an animation branch", () => {
+  const viewer = armViewer();
+  expect(viewer.evaluate("math.sin(q.anim_time * 90) == 1 ? 7 : 3", 1)).toBe(7);
+  expect(viewer.evaluate("math.cos(90) < 0", 0)).toBe(1);
+  expect(viewer.evaluate("(16777216 + q.anim_time) - 16777216", 1)).toBe(1);
+  expect(viewer.evaluate("v.big=16777216;return (v.big+q.anim_time)-16777216;", 1)).toBe(0);
+});
+
+test("controller variables compare at the same precision as Molang expressions", () => {
+  const viewer = armViewer();
+  viewer.actor(
+    JSON.stringify({
+      actor: {
+        "minecraft:client_entity": {
+          description: {
+            identifier: "demo:test",
+            animations: { root: "controller.animation.root" },
+            scripts: { animate: ["root"] },
+          },
+        },
+      },
+      versions: { "controller.animation.root": "1.21.0" },
+      controllers: {
+        "controller.animation.root": {
+          states: { default: { variables: { speed: { input: 3, remap_curve: { "0": 0, "5": 1 } } } } },
+        },
+      },
+    }),
+  );
+  viewer.sample(0, 0, {});
+  expect(viewer.evaluate("v.speed == 3 / 5", 0)).toBe(1);
+});
+
+test("viewer inputs and bone transforms use the same float precision as the JVM", () => {
+  const viewer = armViewer();
+  viewer.animate(
+    JSON.stringify({
+      loop: true,
+      bones: { arm: { position: [2, 3, 4], rotation: [10, 20, 30], scale: [2, 3, 4] } },
+    }),
+  );
+  expect(viewer.sample(0, 0, {}).poses["geometry.test"][0][0]).toBe(Math.fround(1.6275953));
+  viewer.sample(0.6, 0.6, { health: 0.6 });
+  expect(viewer.evaluate("q.life_time == 3/5 && q.ground_speed == 3/5 && q.health == 3/5", 0)).toBe(1);
+  expect(viewer.evaluate("q.anim_time == 3/5", 0.6)).toBe(1);
+});
+
+test("compiled poses retain their matrices across animation samples", () => {
+  const viewer = armViewer();
   viewer.animate(
     JSON.stringify({
       bones: { arm: { position: [0, "q.anim_time * q.ground_speed", 0], scale: 2 } },
@@ -88,6 +367,74 @@ test("compiled poses retain their matrices across animation samples", () => {
   expect(first).toBeInstanceOf(Float32Array);
   expect(first[12]).toBe(-2);
   expect(first[13]).toBe(3);
+});
+
+test("actor mesh aliases mask voxels while the render controller colors them", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const json = (value: unknown) => strToU8(JSON.stringify(value));
+  const image = (a: number, b: number) => new Uint8Array([
+    0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 32, 40,
+    0, 0, 255, a, 0, 0, 255, b,
+  ]);
+  const files = zipSync({
+    "textures/mask.tga": image(1, 2),
+    "textures/show.tga": image(255, 255),
+    "textures/hide.tga": image(0, 0),
+    "model.json": json({
+      format_version: "1.21.0",
+      "minecraft:geometry": [{
+        description: { identifier: "geometry.sprite", texture_width: 2, texture_height: 1 },
+        bones: [{
+          name: "sprite",
+          texture_meshes: ["MiXeD", "missing", "textures/show"].map((texture) => ({
+            texture, rotation: [90, 0, 0],
+          })),
+        }],
+      }],
+    }),
+    "actor.json": json({
+      "minecraft:client_entity": {
+        description: {
+          identifier: "test:sprite",
+          geometry: { default: "geometry.sprite" },
+          textures: { mixed: "textures/mask", on: "textures/show", off: "textures/hide" },
+          materials: { default: "entity_alphatest" },
+          render_controllers: ["controller.render.sprite"],
+        },
+      },
+    }),
+    "render.json": json({
+      render_controllers: {
+        "controller.render.sprite": {
+          geometry: "Geometry.default",
+          textures: ["q.variant == 2 ? Texture.off : Texture.on"],
+          part_visibility: [{ sprite: "q.variant != 0" }],
+          materials: [{ "*": "Material.default" }],
+        },
+      },
+    }),
+  });
+  await page.locator("input[type=file]").setInputFiles({
+    name: "meshes.zip", mimeType: "application/zip", buffer: Buffer.from(files),
+  });
+  const canvas = page.locator("canvas");
+  const layers = page.getByLabel("Rendered layers");
+  await expect(layers).toContainText("textures/show");
+  await expect(page.locator("small")).toContainText("1 cube");
+  await page.getByRole("button", { name: "Actor inputs" }).click();
+  const variant = page.getByRole("slider", { name: "Variant" });
+  const empty = await canvas.screenshot();
+  await variant.press("ArrowRight");
+  await expect.poll(async () => (await canvas.screenshot()).equals(empty)).toBe(false);
+  await variant.press("ArrowRight");
+  await expect(layers).toContainText("textures/hide");
+  await expect.poll(async () => (await canvas.screenshot()).equals(empty)).toBe(true);
+
+  await page.getByLabel("Texture", { exact: true }).selectOption({ label: "textures/show.tga" });
+  await expect(page.locator("small")).toContainText("6 cubes");
+  await page.getByRole("checkbox", { name: "Follow render controllers" }).check();
+  await expect(page.locator("small")).toContainText("1 cube");
 });
 
 test("scrub and inspect a pose while exporting the original model", async ({ page, baseURL }) => {
@@ -245,6 +592,93 @@ test("social previews and search metadata work without JavaScript", async ({ bro
   }
 });
 
+test("entity playback recovers from interrupted vanilla resource downloads", async ({ page }) => {
+  let controllers = 0;
+  let clips = 0;
+  await page.route("https://raw.githubusercontent.com/Mojang/bedrock-samples/**", (route) => {
+    const path = route.request().url();
+    if (path.endsWith("/sheep.animation_controllers.json")) {
+      if (++controllers === 1) return route.fulfill({ status: 503 });
+      if (controllers === 2) return route.fulfill({ json: { animation_controllers: {} } });
+      return route.fulfill({
+        json: {
+          animation_controllers: {
+            "controller.animation.sheep.move": { states: { default: { animations: ["walk"] } } },
+          },
+        },
+      });
+    }
+    if (path.endsWith("/look_at_target.animation.json")) {
+      if (++clips === 1) return route.fulfill({ body: '{"animations": {' });
+      if (clips === 2) return route.fulfill({ status: 502 });
+      return route.fulfill({
+        json: { animations: { "animation.common.look_at_target": { loop: true } } },
+      });
+    }
+    return route.fulfill({
+      json: {
+        render_controllers: {
+          "controller.render.sheep": {
+            geometry: "Geometry.default",
+            materials: [{ "*": "Material.default" }],
+            textures: ["Texture.default"],
+          },
+        },
+      },
+    });
+  });
+  await page.goto("/?example=sheepomelon");
+  const state = page.getByLabel("Controller state");
+  await expect(state).toContainText("move / default");
+  await expect(state).not.toContainText("Missing:");
+});
+
+test("a partial controller file cannot hide the rest of the same actor's controllers", async ({ page }) => {
+  let requests = 0;
+  await page.route("https://raw.githubusercontent.com/Mojang/bedrock-samples/**", (route) => {
+    const path = route.request().url();
+    if (path.endsWith("/llama.animation_controllers.json")) {
+      const move = { states: { default: { animations: ["walk"] } } };
+      return route.fulfill({
+        json: {
+          animation_controllers: {
+            "controller.animation.llama.move": move,
+            ...(requests++ ? { "controller.animation.llama.baby": { states: { default: {} } } } : {}),
+          },
+        },
+      });
+    }
+    if (path.includes("/animations/"))
+      return route.fulfill({
+        json: {
+          animations: {
+            "animation.common.look_at_target": { loop: true },
+            "animation.llama.setup": { loop: true },
+            "animation.llama.setup.v1.0": { loop: true },
+            "animation.llama.baby_transform.v1.0": { loop: true },
+            "animation.llama.baby_transform": { loop: true },
+          },
+        },
+      });
+    return route.fulfill({
+      json: {
+        render_controllers: {
+          "controller.render.llama": {
+            geometry: "Geometry.default",
+            materials: [{ "*": "Material.default" }],
+            textures: ["Texture.default"],
+          },
+        },
+      },
+    });
+  });
+  await page.goto("/?example=frost_moose");
+  const state = page.getByLabel("Controller state");
+  await expect(state).toContainText("move / default");
+  await expect(state).toContainText("baby / default");
+  await expect(state).not.toContainText("Missing:");
+});
+
 test("preview and export the seven third-party packs", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
@@ -360,8 +794,8 @@ test("an uploaded controller overrides vanilla and receives the simulated game q
       "minecraft:client_entity": {
         description: {
           identifier: "demo:custom",
-          geometry: { default: "geometry.custom" },
-          animations: { move: "controller.animation.sheep.move", walk: "animation.walk" },
+          geometry: { default: "GEOMETRY.Custom" },
+          animations: { MOVE: "controller.animation.sheep.move", walk: "ANIMATION.walk" },
           scripts: { animate: ["move"] },
         },
       },
@@ -373,10 +807,10 @@ test("an uploaded controller overrides vanilla and receives the simulated game q
     }),
     "controller.json": json({
       animation_controllers: {
-        "controller.animation.sheep.move": {
+        "controller.animation.SHEEP.move": {
           states: {
-            default: { transitions: [{ swimming: "q.is_swimming" }] },
-            swimming: { animations: ["walk"], transitions: [{ attack: "q.is_attacking" }] },
+            default: { transitions: [{ SWIMMING: "q.is_swimming" }] },
+            swimming: { animations: ["WALK"], transitions: [{ attack: "q.is_attacking" }] },
             attack: {},
           },
         },
@@ -685,9 +1119,7 @@ test("polygon-only packs respect depth, custom blending and actor tints", async 
   await expect.poll(async () => (await canvas.screenshot()).equals(hidden)).toBe(true);
 });
 
-test("equipped geometry follows the slot binding and shared atlas composition exports both parts", async ({
-  page,
-}) => {
+async function openEquippedTool(page: Page, heldItemScale = "v.size") {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?example=pip");
   const json = (doc: unknown) => strToU8(JSON.stringify(doc));
@@ -698,7 +1130,7 @@ test("equipped geometry follows the slot binding and shared atlas composition ex
   });
   const files = zipSync({
     "models.json": json({
-      format_version: "1.12.0",
+      format_version: "1.16.0",
       "minecraft:geometry": [
         {
           description: { identifier: "geometry.owner", texture_width: 16, texture_height: 16 },
@@ -716,6 +1148,20 @@ test("equipped geometry follows the slot binding and shared atlas composition ex
         },
       ],
     }),
+    "owner.json": json({
+      format_version: "1.26.0",
+      "minecraft:client_entity": {
+        description: {
+          identifier: "demo:owner",
+          geometry: { default: "geometry.owner" },
+          held_item_scale: heldItemScale,
+          scripts: {
+            pre_animation: ["v.size = q.is_sneaking ? 2 : 1;"],
+            hide_held_items: "q.is_sprinting",
+          },
+        },
+      },
+    }),
     "tool.json": json({
       "minecraft:attachable": {
         description: {
@@ -732,15 +1178,52 @@ test("equipped geometry follows the slot binding and shared atlas composition ex
   await expect(page.locator("small")).toContainText("geometry.owner", { timeout: 30000 });
   await page.getByRole("button", { name: "Attachments and effects" }).click();
   await page.getByLabel("Equipment", { exact: true }).selectOption("2");
+}
+
+test("retrying a failed equipment sample never attaches the tool to a stale frame", async ({ page }) => {
+  await openEquippedTool(page, "q.health +");
+  const alert = page.getByRole("alert");
+  await expect(alert).toBeVisible();
+  await alert.getByRole("button", { name: "Dismiss" }).click();
+  const anchor = page.getByLabel("Attach to", { exact: true });
+  const next = (await anchor.inputValue()) === "Bone · leftitem" ? "rightitem" : "leftitem";
+  await anchor.selectOption("Bone · " + next);
+  const bound = page.getByLabel("Bound item");
+  await expect(alert.or(bound)).toBeVisible();
+  await expect(bound).toHaveCount(0);
+  await expect(alert).toBeVisible();
+});
+
+test("equipped geometry follows the slot binding and shared atlas composition exports both parts", async ({
+  page,
+}) => {
+  await openEquippedTool(page);
   const anchor = page.getByLabel("Attach to", { exact: true });
   await expect(anchor).toHaveValue("Bone · rightitem");
   await expect(page.getByLabel("Bound item")).toHaveText("demo:tool");
-  const right = await page.locator("canvas").screenshot();
-  await page.getByLabel("Item slot").selectOption("slot.weapon.offhand");
+  const canvas = page.locator("canvas");
+  const right = await canvas.screenshot();
+  const inputs = page.getByRole("button", { name: "Actor inputs" });
+  const attachments = page.getByRole("button", { name: "Attachments and effects" });
+  const slot = page.getByLabel("Item slot");
+  const sameSize = () => expect.poll(async () => (await canvas.screenshot()).equals(right));
+  await inputs.click();
+  await page.getByRole("checkbox", { name: "Sneaking" }).check();
+  await sameSize().toBe(false);
+  await attachments.click();
+  await slot.selectOption("slot.weapon.offhand");
   await expect(anchor).toHaveValue("Bone · leftitem");
-  await expect
-    .poll(async () => (await page.locator("canvas").screenshot()).equals(right))
-    .toBe(false);
+  await sameSize().toBe(false);
+  // Pin all three slots to the same point to compare scale and visibility independently.
+  await anchor.selectOption("Bone · rightitem");
+  await sameSize().toBe(true);
+  await inputs.click();
+  await page.getByRole("checkbox", { name: "Sprinting" }).check();
+  await sameSize().toBe(false);
+  await attachments.click();
+  await slot.selectOption("slot.armor.head");
+  await anchor.selectOption("Bone · rightitem");
+  await sameSize().toBe(true);
   await page.getByRole("checkbox", { name: "Compose with shared atlas" }).check();
   await expect(page.locator("small")).toContainText("3 bones · 3 cubes");
   await page.getByRole("button", { name: "Add shared part" }).click();
@@ -937,7 +1420,11 @@ test("equipped effects follow the tool locator, use emitter aliases and run pare
           identifier: "demo:host",
           geometry: { default: "geometry.host" },
           animations: { move: "animation.host" },
-          scripts: { initialize: ["v.grip=0;"], animate: ["move"] },
+          scripts: {
+            variables: { "variable.grip": "public" },
+            initialize: ["v.grip=0;"],
+            animate: ["move"],
+          },
         },
       },
     }),
@@ -949,7 +1436,10 @@ test("equipped effects follow the tool locator, use emitter aliases and run pare
           animations: { pulse: "animation.pulse" },
           particle_emitters: { glow: "demo:glow" },
           sound_effects: { click: "demo.click" },
-          scripts: { parent_setup: ["v.grip=1;"], animate: ["pulse"] },
+          scripts: {
+            parent_setup: ["v.grip=1;"],
+            animate: [{ pulse: "c.owning_entity->v.grip" }],
+          },
         },
       },
     }),
@@ -1293,3 +1783,292 @@ test("the viewer resolves atlas aliases and skips zero-weight sound samples", ()
   );
   expect(sounds).toEqual({ bell: ["ding", 0.5, 1.25] });
 });
+
+test("entity materials apply the Bedrock alpha cutoff to the selected texture", async ({ page }) => {
+  await page.addInitScript(() => {
+    const gl = WebGL2RenderingContext.prototype;
+    const parameter = gl.getParameter;
+    gl.getParameter = function (id) {
+      return id === this.MAX_TEXTURE_SIZE ? 4096 : parameter.call(this, id);
+    };
+    const storage = gl.texStorage2D;
+    gl.texStorage2D = function (...args) {
+      const [, , , width, height] = args;
+      if (width >= 4096 && this.canvas instanceof HTMLCanvasElement)
+        this.canvas.dataset.uploadSize = width + "x" + height;
+      storage.apply(this, args);
+    };
+  });
+  await materialFrames(page, [
+    ["high", "entity_alphatest", true],
+    ["low", "entity_alphatest", false],
+    ["faint", "entity", true],
+    ["low", "custom_cutout", false],
+    ["faint", "entity_alphatest_change_color", true],
+    ["zero", "entity_nocull", true, "faint/entity"],
+    ["faint", "custom_tint", true],
+    ["zero", "custom_tint", false],
+    ["low", "armor_stand", false],
+    ["low", "player_alphatest", false],
+    ["low", "wither_skull", false],
+    ["low", "item_in_hand_entity_alphatest_color", false],
+    ["low", "map_marker", false],
+    ["faint", "tropicalfish", true],
+    ["faint", "inherited_mask", true],
+    ["purple", "entity_dissolve_layer0", false],
+    ["purple", "custom_depth", false],
+    ["purple", "custom_color", true],
+    ["zero", "player", true, "faint/entity"],
+    ["low", "inherited_cutout", false],
+    ["low", "inherited_opaque", true],
+    ["zero", "inherited_opaque", true],
+    ["zero", "custom_solid", true],
+    ["low", "entity_alphablend", true],
+    ["low", "custom_blend", true, "low/entity_alphablend"],
+    ["low", "beacon_beam_transparent", true, "low/entity_alphablend"],
+    ["low", "custom_layer_blend", true, "low/entity_alphablend"],
+    ["low", "custom_restored", false],
+    ["low", "entity_custom", true, "low/entity_alphablend"],
+    ["faint", "breeze_wind", true],
+    ["faint", "custom_additive", true],
+    ["faint", "charged_creeper", true, "faint/custom_additive"],
+    ["faint", "wither_boss_armor", true, "faint/custom_additive"],
+    ["low", "custom_charge", true],
+    ["low", "breeze_wind_charge", true, "low/custom_charge"],
+    ["low", "entity_beam_additive", true, "low/custom_charge"],
+    ["transparent_red", "entity", true, "faint/entity"],
+    ["purple", "entity", true],
+    ["faint_purple", "entity_nocull", true, "purple/entity"],
+    ["wide_purple", "entity_nocull", true, "purple/entity"],
+    ["png_purple", "entity", true, "purple/entity"],
+    ["control", "entity", true],
+    ["colored", "entity_nocull", true, "control/entity"],
+  ]);
+  expect(await page.locator("canvas").getAttribute("data-upload-size")).toBe("4096x1");
+});
+
+test("emissive materials mix light by alpha and discard only excluded texels", async ({ page }) => {
+  const frames = await materialFrames(page, [
+    ["purple", "entity", true],
+    ["zero", "entity_emissive", true],
+    ["zero", "entity_emissive_alpha", true, "zero/entity_emissive"],
+    ["transparent_black", "entity_emissive_alpha", false],
+    ["faint_black", "entity_emissive_alpha_one_sided", true],
+    ["transparent_red", "custom_emissive", true, "zero/entity_emissive"],
+    ["transparent_black", "custom_emissive", false],
+    ["transparent_black", "entity_emissive", true],
+    ["purple", "custom_unlit", true],
+    ["glow", "entity_emissive", true, "purple/custom_unlit"],
+    ["mid", "entity_emissive", true],
+    ["purple", "entity_emissive", true, "purple/entity"],
+    ["purple", "entity_emissive_alpha", true, "purple/entity"],
+    ["purple", "custom_emissive", true, "purple/entity"],
+    ["zero", "custom_only", false],
+    ["faint", "custom_only", true],
+    ["last", "custom_only", true],
+    ["purple", "custom_only", false],
+    ["purple", "enderman_invisible", false],
+    ["zero", "enderman_invisible", false],
+    ["mid", "enderman_invisible", true, "mid/entity_emissive"],
+    ["purple", "blaze_head", true, "purple/entity"],
+    ["zero", "glow_squid", true, "zero/entity_emissive"],
+    // Equal-depth overlays cannot draw without a base layer.
+    ["purple", "entity_emissive_layer_alpha_test", false],
+    ["purple", "entity_emissive_layer_alpha_blend", false],
+    ["purple", "custom_layer", false],
+  ]);
+  const [unlit, half, lit] = await page.evaluate(async (images) => {
+    return Promise.all(images.map(async (image) => {
+      const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64," + image)).blob());
+      const ctx = new OffscreenCanvas(1, 1).getContext("2d")!;
+      ctx.drawImage(bitmap, -Math.floor(bitmap.width / 2), -Math.floor(bitmap.height / 2));
+      return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    }));
+  }, ["glow/entity_emissive", "mid/entity_emissive", "purple/entity"].map((key) =>
+    frames.get(key)!.toString("base64"),
+  ));
+  expect(unlit).not.toEqual(lit);
+  for (let i = 0; i < 3; i++) {
+    const expected = unlit[i] + (lit[i] - unlit[i]) * (128 / 255);
+    expect(Math.abs(half[i] - expected)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("dissolve and emissive overlays draw on the matching depth pass", async ({ page }) => {
+  await materialFrames(page, [
+    ["purple", "entity_dissolve_layer1", true],
+    ["purple", "entity_emissive_layer_alpha_test", true],
+    ["purple", "entity_emissive_layer_alpha_blend", true],
+  ], { depthPass: true });
+});
+
+test("the reverse of a lone face is visible only with culling disabled", async ({ page }) => {
+  await materialFrames(page, [
+    ["purple", "entity", false],
+    ["purple", "entity_nocull", true],
+    ["purple", "entity_alphatest", true],
+    ["purple", "entity_alphatest_one_sided", false],
+    ["purple", "entity_alphatest_change_color", true],
+    ["purple", "entity_alphatest_multicolor_tint", false],
+    ["purple", "armor_stand", true],
+    ["purple", "entity_emissive", false],
+    ["purple", "entity_emissive_alpha", true],
+    ["purple", "entity_emissive_alpha_one_sided", false],
+    ["purple", "enderman", true],
+    ["purple", "glow_squid", false],
+    ["purple", "entity_alphablend", false],
+    ["purple", "breeze_wind", true],
+    ["purple", "charged_creeper", true],
+    ["purple", "beacon_beam", true],
+    ["purple", "wither_skull", true],
+    ["purple", "map", true],
+    ["purple", "wolf_armor", true],
+    ["purple", "item_in_hand_entity_alphatest_color", true],
+    ["purple", "villager_v2_masked", true],
+    ["purple", "custom_both", true],
+    ["purple", "custom_one", false],
+    ["purple", "inherited_cutout", true],
+    ["purple", "inherited_opaque", false],
+  ], { backFace: true });
+});
+
+type MaterialCase = [texture: string, material: string, visible: boolean, reference?: string];
+
+async function materialFrames(page: Page, samples: MaterialCase[], { backFace = false, depthPass = false } = {}) {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const json = (value: unknown) => strToU8(JSON.stringify(value));
+  const pixel = (alpha: number, red = 255, blue = 0) =>
+    new Uint8Array([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 40, blue, 0, red, alpha]);
+  const cases: MaterialCase[] = [
+    ["low", "entity_alphatest", false], // Hidden by part_visibility for the reference image.
+    ...samples,
+  ];
+  const charged = cases.findIndex(([, m]) => m === "charged_creeper");
+  const wide = Buffer.alloc(18 + 8192 * 2 * 4);
+  wide.set(pixel(1, 92, 77));
+  wide.writeUInt16LE(8192, 12);
+  wide.writeUInt16LE(2, 14);
+  wide.fill(Buffer.from([77, 0, 92, 1]), 18);
+  const files = zipSync({
+    "textures/wide_purple.tga": wide,
+    "textures/low.tga": pixel(127),
+    "textures/high.tga": pixel(128),
+    "textures/faint.tga": pixel(1),
+    "textures/zero.tga": pixel(0),
+    "textures/transparent_black.tga": pixel(0, 0),
+    "textures/faint_black.tga": pixel(1, 0),
+    // Matching red/green and blue/yellow rows. Only the TGA uses low alpha.
+    "textures/control.png": Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAF0lEQVR4nGP4z8DwHwwZGP7///+f4T8AR8oI+P1do8oAAAAASUVORK5CYII=", "base64"),
+    "textures/colored.tga": new Uint8Array([
+      0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 40,
+      0, 0, 255, 0, 0, 255, 0, 1, 255, 0, 0, 2, 0, 255, 255, 3,
+    ]),
+    "textures/purple.tga": pixel(255, 92, 77),
+    "textures/glow.tga": pixel(0, 92, 77),
+    "textures/mid.tga": pixel(128, 92, 77),
+    "textures/last.tga": pixel(254),
+    "textures/faint_purple.tga": pixel(1, 92, 77),
+    // RGBA PNGs with (255,0,0,0) and (92,0,77,1).
+    "textures/transparent_red.png": Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DAAAAEAQEARwbK3gAAAABJRU5ErkJggg==", "base64"),
+    "textures/png_purple.png": Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOIYfBlBAACEACr9nYmIAAAAABJRU5ErkJggg==", "base64"),
+    "model.json": json({
+      format_version: "1.12.0",
+      "minecraft:geometry": [{
+        description: { identifier: "geometry.mask", texture_width: 1, texture_height: 1 },
+        bones: [{ name: "body", cubes: [{
+          origin: [-2, 0, -2], size: [4, 4, 4],
+          // A single face isolates the sample from any second pass on the opposite side.
+          uv: { [backFace ? "south" : "north"]: { uv: [0, 0], uv_size: [1, 1] } },
+        }] }],
+      }],
+    }),
+    "actor.json": json({
+      "minecraft:client_entity": {
+        description: {
+          identifier: "test:mask",
+          geometry: { default: "geometry.mask" },
+          textures: Object.fromEntries(cases.map(([key]) => [key, "textures/" + key])),
+          materials: {
+            depth: "entity_dissolve_layer0",
+            ...Object.fromEntries(cases.filter(([, id]) => id !== "charged_creeper").map(([, id]) => [id, id])),
+          },
+          render_controllers: depthPass
+            ? ["controller.render.depth", "controller.render.mask"]
+            : ["controller.render.mask"],
+        },
+      },
+    }),
+    "test.material": json({
+      materials: {
+        custom_cutout: { defines: ["ALPHA_TEST"] },
+        "custom_tint:custom_cutout": { "+defines": ["MULTI_COLOR_TINT"] },
+        "custom_solid:custom_cutout": { "-defines": ["ALPHA_TEST"] },
+        "custom_blend:custom_cutout": { "+states": ["Blending"] },
+        "custom_restored:custom_blend": { "-states": ["Blending"] },
+        "custom_additive:custom_blend": { blendSrc: "One", blendDst: "One" },
+        "custom_charge:custom_blend": { blendSrc: "SourceAlpha", blendDst: "One" },
+        "custom_emissive:custom_cutout": { "+defines": ["USE_EMISSIVE"] },
+        custom_unlit: { defines: ["UNLIT"] },
+        "custom_both:custom_cutout": { "+states": ["DisableCulling"] },
+        "custom_one:custom_both": { "-states": ["DisableCulling"] },
+        custom_layer: { depthFunc: "Equal" },
+        "custom_depth:entity": { "+states": ["DisableColorWrite"] },
+        "custom_color:custom_depth": { "-states": ["DisableColorWrite"] },
+        "inherited_mask:guardian_ghost": { "+defines": ["ALPHA_TEST"], "-states": ["Blending"] },
+        "custom_layer_blend:entity_emissive_layer_alpha_blend": { depthFunc: "Less" },
+        "inherited_cutout:entity_alphatest": {},
+        "inherited_opaque:inherited_cutout": { "-defines": ["ALPHA_TEST"], "-states": ["DisableCulling"] },
+        "custom_only:custom_emissive": { "+defines": ["USE_ONLY_EMISSIVE"] },
+      },
+    }),
+    "render.json": json({
+      render_controllers: {
+        "controller.render.depth": {
+          geometry: "Geometry.default",
+          textures: ["Texture.low"],
+          materials: [{ "*": "Material.depth" }],
+        },
+        "controller.render.mask": {
+          geometry: "Geometry.default",
+          arrays: {
+            textures: {
+              "Array.images": cases.map(([t]) => "Texture." + t),
+            },
+            materials: {
+              "Array.look": cases.map(([, m]) => "Material." + m),
+            },
+          },
+          part_visibility: [{ body: "q.target_y_rotation != 0" }],
+          textures: ["Array.images[q.target_y_rotation]"],
+          // A controller expression can return a built-in ID without an actor alias.
+          materials: [{ "*": `q.target_y_rotation == ${charged} ? 'charged_creeper' : Array.look[q.target_y_rotation]` }],
+        },
+      },
+    }),
+  });
+  await page.locator("input[type=file]").setInputFiles({
+    name: "mask.zip", mimeType: "application/zip", buffer: Buffer.from(files),
+  });
+  const canvas = page.locator("canvas");
+  const layers = page.getByLabel("Rendered layers");
+  await expect(layers).toContainText("textures/low");
+  await page.getByRole("button", { name: "Actor inputs" }).click();
+  // Use the wider yaw range to select more than 16 material and texture pairs.
+  const selector = page.getByRole("slider", { name: "Look yaw" });
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  const empty = await canvas.screenshot();
+  const frames = new Map<string, Buffer>();
+  for (const [texture, material, visible, reference] of cases.slice(1)) {
+    await selector.press("ArrowRight");
+    await expect(layers).toContainText("textures/" + texture);
+    await expect(layers).toContainText(material);
+    // An opaque material draws a black placeholder before its texture is ready.
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
+    const frame = await canvas.screenshot();
+    expect.soft(frame.equals(empty), material + " with " + texture).toBe(!visible);
+    if (reference) expect.soft(frame.equals(frames.get(reference)!), material + " matches " + reference).toBe(true);
+    frames.set(texture + "/" + material, frame);
+  }
+  return frames;
+}

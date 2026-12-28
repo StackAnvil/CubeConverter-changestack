@@ -1,5 +1,6 @@
 package net.pistonmaster.cubeconverter.converter;
 
+import net.pistonmaster.cubeconverter.model.impl.java.JavaItemModel;
 import net.pistonmaster.cubeconverter.parser.bedrock.geometry.BedrockGeometryParser;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
@@ -13,7 +14,22 @@ class MultiItemTransformTest {
         final var geometry = BedrockGeometryParser.parse("""
                 {"minecraft:geometry":[{"bones":[%s]}]}
                 """.formatted(bones)).get(0);
-        final var transform = geometry.toJavaMultiItemModel("test").get(0).defaultTransformation();
+        return transform(geometry.toJavaMultiItemModel("test").get(0), point);
+    }
+
+    private static Vector3f center(JavaItemModel item) {
+        var element = item.toJson().getAsJsonArray("elements").get(0).getAsJsonObject();
+        var center = new Vector3f();
+        for (int axis = 0; axis < 3; axis++) {
+            float low = element.getAsJsonArray("from").get(axis).getAsFloat();
+            float high = element.getAsJsonArray("to").get(axis).getAsFloat();
+            center.setComponent(axis, (low + high) / 2);
+        }
+        return center;
+    }
+
+    private static Vector3f transform(JavaItemModel item, Vector3f point) {
+        final var transform = item.defaultTransformation();
         return point.rotate(transform.right()).mul(transform.scale()).rotate(transform.left()).add(transform.translation());
     }
 
@@ -57,8 +73,8 @@ class MultiItemTransformTest {
         final var point = transform("""
                 {"name":"body","rotation":[0,0,90],"cubes":[
                   {"origin":[1,0,0],"size":[2,2,2],"pivot":[1,1,0],"rotation":[90,0,0],"uv":[0,0]}]}
-                """, new Vector3f(1, 2, 0));
-        assertTrue(point.equals(new Vector3f(-1, 1, 1), 0.0001F), point::toString);
+                """, new Vector3f(-1, 2, 0));
+        assertTrue(point.equals(new Vector3f(-1, -1, -1), 0.0001F), point::toString);
     }
 
     @Test
@@ -71,13 +87,7 @@ class MultiItemTransformTest {
         final var models = geometry.toJavaMultiItemModel("test");
         assertTrue(models.size() == 2);
         for (int i = 0; i < models.size(); i++) {
-            final var element = models.get(i).toJson().getAsJsonArray("elements").get(0).getAsJsonObject();
-            final var from = element.getAsJsonArray("from");
-            final var to = element.getAsJsonArray("to");
-            final var center = new Vector3f();
-            for (int axis = 0; axis < 3; axis++) {
-                center.setComponent(axis, (from.get(axis).getAsFloat() + to.get(axis).getAsFloat()) / 2);
-            }
+            final var center = center(models.get(i));
             assertTrue(center.equals(i == 0 ? new Vector3f(7, 1, 9) : new Vector3f(-2, 6, 12)), center::toString);
         }
     }
@@ -98,7 +108,7 @@ class MultiItemTransformTest {
         final float width = element.getAsJsonArray("to").get(0).getAsFloat() - element.getAsJsonArray("from").get(0).getAsFloat();
         assertTrue(Math.abs(width * model.defaultTransformation().scale().x - 80) < 0.0001F);
         final var center = model.defaultTransformation().translation();
-        assertTrue(center.equals(new Vector3f(-5, 80, 1), 0.0001F), center::toString);
+        assertTrue(center.equals(new Vector3f(-5, -80, 1), 0.0001F), center::toString);
     }
 
     @Test
@@ -107,7 +117,33 @@ class MultiItemTransformTest {
                 {"name":"root","pivot":[2,3,0],"rotation":[0,0,90]},
                 {"name":"arm","parent":"root","pivot":[4,1,0],"cubes":[
                   {"origin":[3,3,0],"size":[1,1,1],"uv":[0,0]}]}
-                """, new Vector3f(3, 3, 0));
-        assertTrue(point.equals(new Vector3f(2, 4, 0), 0.0001F), point::toString);
+                """, new Vector3f(-3, 3, 0));
+        assertTrue(point.equals(new Vector3f(-2, 2, 0), 0.0001F), point::toString);
+    }
+
+    @Test
+    void caseVariantsOfAnExistingParentDoNotCreateASelfReference() {
+        for (String parent : new String[]{"Head", "hEaD"}) {
+            var model = BedrockGeometryParser.parse("""
+                    {"format_version":"1.12.0","minecraft:geometry":[{"bones":[
+                      {"name":"Head"},{"name":"head","parent":"%s",
+                       "cubes":[{"origin":[0,0,0],"size":[2,2,2],"uv":[0,0]}]}]}]}
+                    """.formatted(parent)).get(0);
+            assertEquals(1, model.toJavaMultiItemModel("test").size());
+        }
+    }
+
+    @Test
+    void splitTransformRotatesTheExportedCenterInJavaAxisOrder() {
+        var geometry = BedrockGeometryParser.parse("""
+                {"format_version":"1.21.0","minecraft:geometry":[{"bones":[
+                  {"name":"body","rotation":[90,90,0],"cubes":[
+                    {"origin":[2,1,0],"size":[2,2,2],"uv":[0,0]}]}
+                ]}]}
+                """).get(0);
+        var item = geometry.toJavaMultiItemModel("base").get(0);
+        // The Java element is centered on (-3, 2, 1) relative to (8, 0, 8).
+        var center = transform(item, center(item).sub(8, 0, 8));
+        assertTrue(center.equals(new Vector3f(2, 1, -3), 0.0001F), center::toString);
     }
 }

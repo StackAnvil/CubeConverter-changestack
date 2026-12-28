@@ -208,7 +208,7 @@ public interface JsonDecoder<T> extends Decoder<JsonInput, T> {
                 K key = in.key(name, keys);
                 result.add(at(in.field(name), child -> entry.create(name, key, decode(child))));
             }
-            return List.copyOf(result);
+            return Collections.unmodifiableList(result);
         });
     }
 
@@ -296,7 +296,7 @@ public interface JsonDecoder<T> extends Decoder<JsonInput, T> {
                 int index = i;
                 if (include.test(child.value())) result.add(at(child, value -> convert.apply(index, decode(value))));
             }
-            return List.copyOf(result);
+            return Collections.unmodifiableList(result);
         };
     }
 
@@ -445,7 +445,7 @@ public interface JsonDecoder<T> extends Decoder<JsonInput, T> {
                 if (!include.test(child.value())) continue;
                 result.add(at(child, input -> entry.apply(key, decode(input))));
             }
-            return List.copyOf(result);
+            return Collections.unmodifiableList(result);
         });
     }
 
@@ -480,12 +480,13 @@ public interface JsonDecoder<T> extends Decoder<JsonInput, T> {
             if (max < 1) throw in.expected("fewer entries");
             if (in.value() instanceof JsonObject) return nonEmptyMap(max).decode(in);
             String key = JsonCodecs.STRING.decode(in);
-            return Map.of(key, shorthand.apply(key));
+            return Collections.singletonMap(key, shorthand.apply(key));
         };
     }
 
     default <K> JsonDecoder<List<T>> distinctBy(Function<T, K> key) {
-        return keyedBy(key, Duplicate.REJECT).map(values -> List.copyOf(values.values()));
+        return keyedBy(key, Duplicate.REJECT)
+                .map(values -> Collections.unmodifiableList(new ArrayList<>(values.values())));
     }
 
     /** Decode recognized component names in declaration order. Unknown components belong to other readers. */
