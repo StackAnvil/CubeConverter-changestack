@@ -279,8 +279,8 @@ public final class UiExpressions {
             throw new IllegalArgumentException("UI expression string exceeds limits");
         }
         final var integer = INTEGER_PREFIX.matcher(value);
-        // Preserve fractional measurements after a string operation, but keep the native literal parser.
-        if (integer.find() && !(generated && FLOAT_VALUE.matcher(value).matches())) {
+        // A generated label can start with digits. Only authored literals use the integer prefix.
+        if (generated ? integer.matches() : integer.find()) {
             try {
                 return new JsonPrimitive(Integer.parseInt(integer.group().trim()));
             } catch (final NumberFormatException invalid) {
