@@ -28,4 +28,18 @@ class PolygonExportTest {
         assertEquals(3, model.toJavaMultiItemModel("base").size());
         assertEquals(original, model.toJson());
     }
+
+    @Test
+    void textureAxisDoesNotChangeTheDiagonalOfAFoldedQuad() {
+        var mesh = """
+                {"geometry.mesh":{"texturewidth":16,"textureheight":16,"bones":[{"name":"fin","poly_mesh":{
+                  "normalized_uvs":true,"positions":[[0,0,0],[0,4,0],[4,4,2],[4,0,0]],"normals":[[0,0,1]],
+                  "uvs":[[0,0],[0,1],[1,1],[1,0]],"polys":[%s]}}]}}
+                """;
+        var quad = BedrockGeometryModel.fromJson(mesh.formatted("[[0,0,0],[1,0,1],[2,0,2],[3,0,3]]")).get(0);
+        var triangles = BedrockGeometryModel.fromJson(mesh.formatted(
+                "[[0,0,0],[2,0,2],[3,0,3]],[[0,0,0],[1,0,1],[2,0,2]]")).get(0);
+        assertEquals(triangles.toJavaItemModel("base", ItemExportOptions.MODERN).toJson(),
+                quad.toJavaItemModel("base", ItemExportOptions.MODERN).toJson());
+    }
 }

@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.pistonmaster.cubeconverter.animation.Expression.Constant;
+import net.pistonmaster.cubeconverter.animation.Expression.Script;
 import net.pistonmaster.cubeconverter.codec.JsonCodecs;
 import net.pistonmaster.cubeconverter.molang.MoLangEngine;
 import net.pistonmaster.cubeconverter.molang.MoLangParser;
@@ -201,6 +202,19 @@ public final class Studio {
                 .translate(key, JsonCodecs.TEXT.list().decode(JsonParser.parseString(arguments)));
     }
 
+    /** Resolve only settings that need no live emitter, random source or particle scope. */
+    @JSExport
+    public static float particleNumber(String source) {
+        try {
+            var expression = MoLangEngine.parse(source);
+            if (MoLangEngine.isConstantNumber(expression))
+                return MoLangEngine.eval(Scope.standard(), expression).getAsNumber();
+        } catch (IOException | IllegalArgumentException invalid) {
+            // Keep the preview fallback for malformed expressions.
+        }
+        return Float.NaN;
+    }
+
     @JSExport
     public static String particleColors(String color) {
         var tint = ParticleComponents.Tint.DECODER.tryDecode(JsonParser.parseString(color)).value();
@@ -209,7 +223,8 @@ public final class Studio {
         for (var stop : tint.stops()) {
             var channels = new JsonArray();
             for (var channel : stop.color()) {
-                if (channel instanceof Constant constant) channels.add(Math.max(0F, Math.min(1F, constant.value())));
+                float value = channel instanceof Constant constant ? constant.value() : particleNumber(((Script) channel).source());
+                if (Float.isFinite(value)) channels.add(Math.max(0F, Math.min(1F, value)));
             }
             // Keep each interval in place even when its color needs a runtime expression.
             if (channels.size() != 4) {

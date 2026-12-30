@@ -86,6 +86,16 @@ test("inspect subpack provenance and language fallback on a phone", async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
+test("particle settings fold constant MoLang without guessing runtime values", () => {
+  expect(Studio.particleNumber("math.clamp(3 * 2, 0, 5)")).toBe(5);
+  expect(Studio.particleNumber("v.emitter_age * 2")).toBeNaN();
+  expect(Studio.particleNumber("math.random(0, 1)")).toBeNaN();
+  expect(Studio.particleNumber("1 +")).toBeNaN();
+  expect(JSON.parse(Studio.particleColors(JSON.stringify(["1 / 4", 1, 0, "0.5 * 3"])))).toEqual([
+    [0.25, 1, 0, 1],
+  ]);
+});
+
 test("a scripted particle stop keeps its slot between static colors", () => {
   const gradient = ["#ffff0000", [0, "v.particle_age", 0, 1], "#ff0000ff"];
   const colors = Studio.particleColors(JSON.stringify({ gradient, interpolant: "v.particle_age" }));
@@ -293,5 +303,40 @@ test("large and thin billboards retain their proportions in the particle preview
     await page.getByLabel("Filter resources").fill("demo:" + name);
     await expect(canvas).toHaveAttribute("aria-busy", "false");
     expect.soft(await extent(), name).toEqual(expected);
+  }
+});
+
+test("paused emitters respect steady limits and spawn instant particles together", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const emitter = (name: string, mode: string, settings: Record<string, number | string>) => {
+    const file = particleEffect(name, "white", "particles_blend", [1, 1, 1, 0.5]);
+    const json = JSON.parse(file.buffer.toString());
+    const components = json.particle_effect.components;
+    delete components["minecraft:emitter_rate_steady"];
+    components["minecraft:emitter_rate_" + mode] = settings;
+    components["minecraft:particle_initial_speed"] = 1;
+    return { ...file, buffer: Buffer.from(JSON.stringify(json)) };
+  };
+  await page.locator("input[type=file]").setInputFiles([
+    particleImage("white", 8, [255, 255, 255, 255]),
+    emitter("burst", "instant", { num_particles: 2 }),
+    emitter("empty", "instant", { num_particles: 0 }),
+    emitter("computed", "steady", { spawn_rate: "2 - 2" }),
+    emitter("off", "steady", { spawn_rate: 0 }),
+    emitter("capped", "steady", { spawn_rate: 2, max_particles: 0 }),
+  ]);
+  await expect(page.locator(".layers")).toBeVisible();
+  await page.getByRole("tab", { name: "Particles" }).click();
+  const canvas = page.getByLabel("Emitter preview");
+  for (const name of ["burst", "computed", "empty", "off", "capped"]) {
+    await page.getByLabel("Filter resources").fill("demo:" + name);
+    await expect(canvas).toHaveAttribute("aria-busy", "false");
+    // Two half-opaque sprites overlap at the origin on the first frame of a burst.
+    const alpha = await canvas.evaluate((c: HTMLCanvasElement) =>
+      c.getContext("2d")!.getImageData(370, 288, 1, 1).data[3],
+    );
+    if (name === "burst") expect(alpha / 255).toBeCloseTo(0.75, 2);
+    else expect(alpha).toBe(0);
   }
 });

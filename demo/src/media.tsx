@@ -213,8 +213,10 @@ function Skin({ skin, pack }: { skin: Document; pack: Pack }) {
     </>
   );
 }
-const number = (x: unknown, fallback: number) =>
-  Number.isFinite(Number(x)) ? Number(x) : fallback;
+function number(x: unknown, fallback: number) {
+  const value = typeof x === "string" ? Studio.particleNumber(x) : Number(x);
+  return Number.isFinite(value) ? value : fallback;
+}
 const maxParticles = 300;
 
 type ParticleColor = [number, number, number, number];
@@ -280,19 +282,16 @@ function Particles({ effect, pack }: { effect: Document; pack: Pack }) {
       c = effect.components ?? {};
     const get = (key: string) => c["minecraft:" + key];
     const steady = get("emitter_rate_steady"),
+      burst = get("emitter_rate_instant"),
       bill = get("particle_appearance_billboard");
     const age = Math.max(
       0.05,
       Math.min(60, number(get("particle_lifetime_expression")?.max_lifetime, 2)),
     );
-    const count = Math.max(
-      1,
-      Math.min(
-        maxParticles,
-        number(steady?.max_particles, maxParticles),
-        Math.ceil(number(steady?.spawn_rate, 16) * age),
-      ),
-    );
+    const requested = burst
+      ? number(burst.num_particles, 1)
+      : Math.min(number(steady?.max_particles, maxParticles), Math.ceil(number(steady?.spawn_rate, 16) * age));
+    const count = Math.max(0, Math.min(maxParticles, Math.floor(requested)));
     const speed = number(get("particle_initial_speed"), 1);
     const gravity = number(get("particle_motion_dynamic")?.linear_acceleration?.[1], 0);
     const tint = get("particle_appearance_tinting")?.color;
@@ -316,10 +315,10 @@ function Particles({ effect, pack }: { effect: Document; pack: Pack }) {
       if (!paused) elapsed.current += Math.max(0, now - last) * 0.001 * rate;
       last = now;
       ctx.clearRect(0, 0, 720, 360);
-      if (!scale) return;
+      if (!scale || !count) return;
       ctx.imageSmoothingEnabled = !cutout;
       for (let i = 0; i < count; i++) {
-        const t = (elapsed.current + (age * i) / count) % age,
+        const t = (elapsed.current + (burst ? 0 : (age * i) / count)) % age,
           angle = i * 2.4;
         const x = 360 + Math.sin(angle) * t * speed * 55,
           y = 284 - 64 * (t * speed * (0.6 + 0.4 * Math.cos(angle)) + (gravity * t * t) / 2);
@@ -380,8 +379,8 @@ function Particles({ effect, pack }: { effect: Document; pack: Pack }) {
         />
       </label>
       <p>
-        Approximate 2D motion with numeric settings and sprite UVs. Expressions and events remain in
-        the definition.
+        The 2D preview uses numbers, constant MoLang expressions and sprite UVs. Instant bursts
+        repeat each particle lifetime. Runtime expressions and events remain in the definition.
       </p>
       {Object.entries<Document>(effect.curves ?? {}).map(([name, curve]) => (
         <div key={name}>

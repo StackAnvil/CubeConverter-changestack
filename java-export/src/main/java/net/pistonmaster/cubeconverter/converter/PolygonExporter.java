@@ -18,24 +18,25 @@ final class PolygonExporter {
             Vertex a = polygon.get(0), b = polygon.get(1), c = polygon.get(2);
             if (polygon.size() == 4) {
                 Vertex d = polygon.get(3);
-                // A quad can start on either texture axis.
-                if (a.u() == b.u() && b.v() == c.v()) {
-                    Vertex first = a;
-                    a = b;
-                    b = c;
-                    c = d;
-                    d = first;
-                }
-                Vector3d ab = edge(a, b), ad = edge(a, d);
-                if (Math.abs(ab.dot(ad)) < 1E-6 && ab.distanceSquared(edge(d, c)) < 1E-12
-                        && a.v() == b.v() && c.v() == d.v() && a.u() == d.u() && b.u() == c.u()) {
+                // Align rectangular faces to U without changing the diagonal of a non-rectangular quad.
+                if (rectangle(a, b, c, d)) {
                     emit(parent, texture, split, a, b, d, true);
+                    continue;
+                }
+                if (rectangle(b, c, d, a)) {
+                    emit(parent, texture, split, b, c, a, true);
                     continue;
                 }
                 triangle(parent, texture, split, a, c, d);
             }
             triangle(parent, texture, split, a, b, c);
         }
+    }
+
+    private static boolean rectangle(Vertex a, Vertex b, Vertex c, Vertex d) {
+        if (a.v() != b.v() || c.v() != d.v() || a.u() != d.u() || b.u() != c.u()) return false;
+        Vector3d ab = edge(a, b), ad = edge(a, d);
+        return Math.abs(ab.dot(ad)) < 1E-6 && ab.distanceSquared(edge(d, c)) < 1E-12;
     }
 
     private static void triangle(Bone parent, Vec2 texture, boolean split, Vertex a, Vertex b, Vertex c) {

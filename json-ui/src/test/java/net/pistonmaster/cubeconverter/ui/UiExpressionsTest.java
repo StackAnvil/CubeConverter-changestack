@@ -147,6 +147,11 @@ class UiExpressionsTest {
     }
 
     @Test
+    void numericSubtractionStillCoercesTheLeadingNumberInAMixedLabel() {
+        assertTrue(UiExpressions.evaluate("('0x' - 0 = '')", Map.of()).getAsBoolean());
+    }
+
+    @Test
     void keepsFormattedCountersWhenRemovingMenuMarkers() {
         for (String counter : new String[]{"1.16K", "1,160", "12/35"}) {
             assertEquals(counter, UiExpressions.evaluate("(#hover_text - '`' - '§r' - '§f' - '§o' - '>0' - '>1')",

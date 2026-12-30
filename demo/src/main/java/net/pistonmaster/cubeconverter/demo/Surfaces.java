@@ -71,6 +71,10 @@ final class Surfaces {
         return materials.resolve(id);
     }
 
+    Map<Integer, ActorMaterials.Sampler> samplers(String id) {
+        return materials.samplers(id);
+    }
+
     List<Layer> evaluate(Runnable animate) {
         var result = new ArrayList<Layer>();
         for (var layer : RenderEvaluation.layers(entity, definitions, viewer::name,

@@ -219,6 +219,7 @@ function surface(
   url: string | undefined,
   unlit: boolean,
   overlay: boolean,
+  pass: number,
   textures: ReturnType<typeof previewTextures>,
 ) {
   const flags = preview.material(id);
@@ -242,8 +243,9 @@ function surface(
   }
   if (map) {
     map.colorSpace = T.SRGBColorSpace;
-    map.magFilter = map.minFilter = T.NearestFilter;
-    map.wrapS = map.wrapT = T.RepeatWrapping;
+    const sampler = flags?.samplers[pass];
+    map.magFilter = map.minFilter = sampler?.filter === "Bilinear" ? T.LinearFilter : T.NearestFilter;
+    map.wrapS = map.wrapT = sampler?.wrap === "Clamp" ? T.ClampToEdgeWrapping : T.RepeatWrapping;
   }
   const hints = flags ? features : id.toLowerCase();
   const custom = !!(flags?.blendSource || flags?.blendDestination);
@@ -382,6 +384,7 @@ function modelGroup(
                   face ?? texture ?? (path ? undefined : preview.fallback),
                   unlit || layer.unlit,
                   pass > 0 || l > 0,
+                  pass,
                   textures,
                 );
                 material.wireframe = wire;

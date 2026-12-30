@@ -105,6 +105,10 @@ final class ViewerJson {
             JSON.contramap(ItemDisplayTransform::toJava).map().field("display", Viewer.Scene::display),
             BONE.elements().field("bones", Viewer.Scene::bones));
 
+    static final JsonEncoder<ActorMaterials.Sampler> SAMPLER = JsonEncoder.object(
+            STRING.optionalField("filter", ActorMaterials.Sampler::filter),
+            STRING.optionalField("wrap", ActorMaterials.Sampler::wrap));
+
     static final JsonEncoder<ActorMaterials.Effective> EFFECTIVE = JsonEncoder.object(
             STRING.optionalField("vertexShader", ActorMaterials.Effective::vertexShader),
             STRING.optionalField("fragmentShader", ActorMaterials.Effective::fragmentShader),

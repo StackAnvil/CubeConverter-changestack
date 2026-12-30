@@ -219,7 +219,7 @@ public final class UiExpressions {
                     : numericEquals(left, right));
             case "+" -> strings ? unquoted(concatenated(left) + concatenated(right))
                     : arithmetic(operator, left, right);
-            case "-" -> isString(left) ? unquoted(text(left).replace(stringArgument(right), ""), true)
+            case "-" -> isString(left) ? unquoted(text(left).replace(stringArgument(right), ""), isString(right))
                     : isString(right) ? left
                     : arithmetic(operator, left, right);
             case "*" -> isString(left) ? format(text(left), stringArgument(right))

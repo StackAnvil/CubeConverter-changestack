@@ -1,6 +1,9 @@
 // Only the render states the viewer uses from Bedrock 1.26.70.3 entity materials.
 // Give the regular material resolver these parents first. An uploaded .material
 // file can then replace a definition or add and remove inherited states.
+const clamp = (...slots: number[]) =>
+  slots.map((samplerIndex) => ({ samplerIndex, textureWrap: "Clamp" }));
+
 const materials: Record<string, unknown> = {
   entity_static: {},
   "entity:entity_static": {},
@@ -47,17 +50,20 @@ const materials: Record<string, unknown> = {
   },
   "entity_dissolve_layer0:entity": { "+states": ["DisableColorWrite"] },
   "entity_dissolve_layer1:entity": { "+defines": ["ALPHA_TEST"], depthFunc: "Equal" },
+  "entity_multitexture:entity": { "+samplerStates": clamp(0, 1, 2) },
+  "entity_multitexture_masked:entity_alphatest": { "+samplerStates": clamp(0, 1) },
   "entity_multitexture_multiplicative_blend:entity": {
+    "+samplerStates": clamp(0, 1),
     "+states": ["DisableCulling"], "+defines": ["ALPHA_TEST", "USE_COLOR_MASK"],
   },
   banner: { depthFunc: "LessEqual", "+states": ["Blending"] },
   "banner_pole:banner": { "-states": ["Blending"] },
-  pattern: { depthFunc: "LessEqual" },
+  pattern: { depthFunc: "LessEqual", "+samplerStates": clamp(0, 2) },
   "pattern_glint:pattern": { "+defines": ["GLINT"] },
   entity_flat_color_line: {},
   map_marker: { "+defines": ["ALPHA_TEST"] },
   map_decoration: { "+defines": ["ALPHA_TEST"] },
-  moving_block: {},
+  moving_block: { "+samplerStates": [{ samplerIndex: 1, textureFilter: "Bilinear" }] },
   "moving_block_alpha_seasons:moving_block_seasons": { "+defines": ["ALPHA_TEST"], "+states": ["DisableCulling"] },
 };
 
@@ -80,7 +86,7 @@ aliases("moving_block", ["moving_block_alpha_single_side"], { "+defines": ["ALPH
 aliases("moving_block", ["moving_block_double_side"], { "+states": ["DisableCulling"] });
 aliases("moving_block", ["moving_block_blend"], { "+states": ["Blending"] });
 aliases("moving_block_alpha_single_side", ["moving_block_alpha"], { "+states": ["DisableCulling"] });
-aliases("entity", ["entity_multitexture", "item_in_hand"]);
+aliases("entity", ["item_in_hand"]);
 aliases("entity", ["experience_orb"], { "+defines": ["ALPHA_TEST"] });
 aliases("entity", ["entity_lead_base"], { "+states": ["DisableCulling"] });
 aliases("entity", ["slime_outer", "sulfur_cube_outer"], { "+states": ["Blending"] });
@@ -109,7 +115,7 @@ aliases("entity_alphatest", [
   "allay", "armadillo", "armor", "armor_stand", "arrow", "axolotl", "bat", "bed", "bee", "bogged",
   "bogged_clothes", "breeze", "camel", "chicken_cold", "chicken_legs", "clownfish", "cod",
   "conduit", "copper_golem_flower", "cow_cold", "creaking", "dragon_head", "egg", "elytra",
-  "conduit_wind", "ender_crystal", "ender_pearl", "endermite", "entity_multitexture_masked", "evoker",
+  "conduit_wind", "ender_crystal", "ender_pearl", "endermite", "evoker",
   "eye_of_ender_signal", "fang", "fireball", "fireworks_rocket", "fishing_hook", "frog",
   "frostbite", "goat", "guardian", "harness", "hoglin", "horse", "husk", "husk_clothes", "ice_ball",
   "item_in_hand_entity_alphatest", "map", "minecart", "mob_head", "mooshroom_mushrooms", "nautilus",

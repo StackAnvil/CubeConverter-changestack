@@ -1932,9 +1932,20 @@ test("the reverse of a lone face is visible only with culling disabled", async (
   ], { backFace: true });
 });
 
+test("material samplers clamp out-of-range UVs and filter the selected texture", async ({ page }) => {
+  const frames = await materialFrames(page, [
+    ["purple", "entity", true],
+    ["stripe", "entity_multitexture", true, "purple/entity"],
+    ["stripe", "custom_repeat", true],
+    ["stripe", "custom_linear", true],
+  ], { shiftU: 1 });
+  expect(frames.get("stripe/custom_repeat")).not.toEqual(frames.get("purple/entity"));
+  expect(frames.get("stripe/custom_linear")).not.toEqual(frames.get("stripe/custom_repeat"));
+});
+
 type MaterialCase = [texture: string, material: string, visible: boolean, reference?: string];
 
-async function materialFrames(page: Page, samples: MaterialCase[], { backFace = false, depthPass = false } = {}) {
+async function materialFrames(page: Page, samples: MaterialCase[], { backFace = false, depthPass = false, shiftU = 0 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?example=pip");
   const json = (value: unknown) => strToU8(JSON.stringify(value));
@@ -1951,6 +1962,10 @@ async function materialFrames(page: Page, samples: MaterialCase[], { backFace = 
   wide.writeUInt16LE(2, 14);
   wide.fill(Buffer.from([77, 0, 92, 1]), 18);
   const files = zipSync({
+    "textures/stripe.tga": new Uint8Array([
+      0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 32, 40,
+      0, 0, 255, 255, 77, 0, 92, 255,
+    ]),
     "textures/wide_purple.tga": wide,
     "textures/low.tga": pixel(127),
     "textures/high.tga": pixel(128),
@@ -1979,7 +1994,7 @@ async function materialFrames(page: Page, samples: MaterialCase[], { backFace = 
         bones: [{ name: "body", cubes: [{
           origin: [-2, 0, -2], size: [4, 4, 4],
           // A single face isolates the sample from any second pass on the opposite side.
-          uv: { [backFace ? "south" : "north"]: { uv: [0, 0], uv_size: [1, 1] } },
+          uv: { [backFace ? "south" : "north"]: { uv: [shiftU, 0], uv_size: [1, 1] } },
         }] }],
       }],
     }),
@@ -2001,6 +2016,12 @@ async function materialFrames(page: Page, samples: MaterialCase[], { backFace = 
     }),
     "test.material": json({
       materials: {
+        "custom_repeat:entity_multitexture": {
+          "+samplerStates": [{ samplerIndex: 0, textureWrap: "Repeat" }],
+        },
+        "custom_linear:custom_repeat": {
+          "+samplerStates": [{ samplerIndex: 0, textureWrap: "Repeat", textureFilter: "Bilinear" }],
+        },
         custom_cutout: { defines: ["ALPHA_TEST"] },
         "custom_tint:custom_cutout": { "+defines": ["MULTI_COLOR_TINT"] },
         "custom_solid:custom_cutout": { "-defines": ["ALPHA_TEST"] },

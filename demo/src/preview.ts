@@ -108,6 +108,7 @@ export async function prepare(
     blendSource?: string;
     blendDestination?: string;
     depthFunction?: string;
+    samplers: Record<number, { wrap?: string; filter?: string }>;
   };
   const materials = new Map<string, Material | null>();
   function material(id: string) {

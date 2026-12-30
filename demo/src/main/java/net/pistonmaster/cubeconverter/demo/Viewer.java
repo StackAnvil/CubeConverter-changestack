@@ -258,7 +258,13 @@ public final class Viewer {
     @JSExport
     public String material(String id) {
         var effective = surfaces == null ? null : surfaces.effective(id);
-        return effective == null ? "null" : ViewerJson.EFFECTIVE.encode(effective).toString();
+        if (effective == null) return "null";
+        var result = ViewerJson.EFFECTIVE.encode(effective).getAsJsonObject();
+        var samplers = new JsonObject();
+        surfaces.samplers(id).forEach((index, sampler) ->
+                samplers.add(index.toString(), ViewerJson.SAMPLER.encode(sampler)));
+        result.add("samplers", samplers);
+        return result.toString();
     }
 
     String name(String source) {
