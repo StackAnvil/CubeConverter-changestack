@@ -4,6 +4,7 @@ declare module "*/build/browser/viewer.js" {
     inspect(input: string, version: string): string;
     translate(table: string, key: string, args: string): string;
     particleNumber(source: string): number;
+    particleFrame(age: number, lifetime: number, frames: number, fps: number, stretch: boolean, loop: boolean): number;
     particleColors(color: string): string;
     skins(document: string, translations: string): string;
     ui(input: string, name: string, bindings: string, expression: string): string;

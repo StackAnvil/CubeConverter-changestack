@@ -42,4 +42,25 @@ class PolygonExportTest {
         assertEquals(triangles.toJavaItemModel("base", ItemExportOptions.MODERN).toJson(),
                 quad.toJavaItemModel("base", ItemExportOptions.MODERN).toJson());
     }
+
+    @Test
+    void wideShallowTrianglesKeepTheirSilhouetteAndTextureExtent() {
+        var model = BedrockGeometryModel.fromJson("""
+                {"geometry.mesh":{"texturewidth":16,"textureheight":16,"bones":[{"name":"fin","poly_mesh":{
+                  "normalized_uvs":true,"positions":[[0,0,0],[16,0,0],[0,1,0]],"normals":[[0,0,1]],
+                  "uvs":[[0,0],[1,0],[0,1]],"polys":[[[0,0,0],[1,0,1],[2,0,2]]]}}]}}
+                """).get(0);
+        var item = model.toJavaItemModel("base", ItemExportOptions.MODERN);
+        var rows = item.bones().get(0).getCubes().values();
+        double area = 0;
+        for (var row : rows) {
+            var size = row.getSize();
+            area += size.getX() * size.getY();
+            float y = row.getPosition().getY();
+            assertEquals(16 * (1 - y), size.getX(), 1);
+            assertEquals(16 * (1 - y - size.getY()), size.getX(), 1);
+        }
+        assertEquals(8, area, .001);
+        assertTrue(rows.stream().anyMatch(row -> row.getUvMap().getUvMap().get(Direction.NORTH)[2] >= 15));
+    }
 }

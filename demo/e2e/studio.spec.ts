@@ -112,7 +112,13 @@ const particleEffect = (
   material: string,
   tint?: string | number[],
   size = [0.2, 0.1],
-  flipbook?: { base_UV: number[]; size_UV: number[] },
+  flipbook?: {
+    base_UV: number[];
+    size_UV: number[];
+    step_UV?: number[];
+    max_frame?: number | { expression: string; version: number };
+    frames_per_second?: number;
+  },
 ) => ({
   name: name + ".json",
   mimeType: "application/json",
@@ -306,6 +312,40 @@ test("large and thin billboards retain their proportions in the particle preview
   }
 });
 
+test("manual emission waits for a trigger and releases capacity after expiry", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const file = particleEffect("manual", "white", "particles_blend", [1, 1, 1, 0.5]);
+  const effect = JSON.parse(file.buffer.toString());
+  const components = effect.particle_effect.components;
+  delete components["minecraft:emitter_rate_steady"];
+  components["minecraft:emitter_rate_manual"] = { max_particles: 1 };
+  components["minecraft:particle_lifetime_expression"] = { max_lifetime: 0.2 };
+  await page.locator("input[type=file]").setInputFiles([
+    particleImage("white", 8, [255, 255, 255, 255]),
+    { ...file, buffer: Buffer.from(JSON.stringify(effect)) },
+  ]);
+  await expect(page.locator(".layers")).toBeVisible();
+  await page.getByRole("tab", { name: "Particles" }).click();
+  await page.getByLabel("Filter resources").fill("demo:manual");
+  const canvas = page.getByLabel("Emitter preview");
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  const alpha = () => canvas.evaluate((c: HTMLCanvasElement) =>
+    c.getContext("2d")!.getImageData(370, 288, 1, 1).data[3],
+  );
+  expect(await alpha()).toBe(0);
+  const emit = page.getByRole("button", { name: "Emit particle", exact: true });
+  await emit.click();
+  await emit.click();
+  expect(await alpha()).toBe(128);
+  await page.getByRole("button", { name: "Play particles" }).click();
+  await expect.poll(alpha).toBe(0);
+  await page.getByRole("button", { name: "Pause particles" }).click();
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  await emit.click();
+  expect(await alpha()).toBe(128);
+});
+
 test("paused emitters respect steady limits and spawn instant particles together", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?example=pip");
@@ -339,4 +379,32 @@ test("paused emitters respect steady limits and spawn instant particles together
     if (name === "burst") expect(alpha / 255).toBeCloseTo(0.75, 2);
     else expect(alpha).toBe(0);
   }
+});
+
+test("particles with the same tint sample different rounded flipbook frames by age", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?example=pip");
+  const file = particleEffect("frames", "atlas", "particles_alpha", undefined, undefined, {
+    base_UV: [0, 0],
+    size_UV: [1, 1],
+    step_UV: [1, 0],
+    max_frame: { expression: "2 + 2", version: 1 },
+    frames_per_second: 1.5,
+  });
+  const effect = JSON.parse(file.buffer.toString());
+  effect.particle_effect.components["minecraft:emitter_rate_steady"].max_particles = 2;
+  effect.particle_effect.components["minecraft:particle_lifetime_expression"] = { max_lifetime: 2 };
+  await page.locator("input[type=file]").setInputFiles([
+    particleImage("atlas", 32, [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255]),
+    { ...file, buffer: Buffer.from(JSON.stringify(effect)) },
+  ]);
+  await expect(page.locator(".layers")).toBeVisible();
+  await page.getByRole("tab", { name: "Particles" }).click();
+  await page.getByLabel("Filter resources").fill("demo:frames");
+  const canvas = page.getByLabel("Emitter preview");
+  await expect(canvas).toHaveAttribute("aria-busy", "false");
+  // The second stationary particle is one second old. Frame 1.5 rounds to blue, over red.
+  expect(await canvas.evaluate((c: HTMLCanvasElement) =>
+    [...c.getContext("2d")!.getImageData(370, 288, 1, 1).data],
+  )).toEqual([0, 0, 255, 255]);
 });

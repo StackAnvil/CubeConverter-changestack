@@ -66,7 +66,11 @@ final class PolygonExporter {
         angles.mul(180 / Math.PI);
         Vec3 rotation = new Vec3((float) (split ? angles.x : -angles.x),
                 (float) angles.y, (float) (split ? angles.z : -angles.z));
-        int rows = rectangle ? 1 : Math.max(2, Math.min(32, (int) Math.ceil(height)));
+        // Each strip samples both edges at its midpoint. Limit horizontal error to one
+        // model unit as well as limiting strip height, within the existing element budget.
+        double apex = ac.dot(x);
+        double travel = Math.max(Math.abs(apex), Math.abs(apex - width));
+        int rows = rectangle ? 1 : Math.max(2, Math.min(32, (int) Math.ceil(Math.max(height, travel / 2))));
         int index = parent.getCubes().size();
         for (int i = 0; i < rows; i++) {
             // Intersect both edges at the row center. Sample V at the row boundaries.
@@ -79,7 +83,7 @@ final class PolygonExporter {
             UVMap map = UVMap.fromPerfaceUV(new JsonObject());
             map.getUvMap().put(Direction.NORTH, new Float[]{left, top, right, bottom});
             map.getUvMap().put(Direction.SOUTH, new Float[]{right, top, left, bottom});
-            Vec3 position = a.position().add((float) (ac.dot(x) * t), (float) (i * height / rows), 0);
+            Vec3 position = a.position().add((float) (apex * t), (float) (i * height / rows), 0);
             Vec3 size = new Vec3((float) (width * (1 - t)), (float) (height / rows), 0);
             Cube cube = new Cube(a.position().clone(), position, size, rotation.clone(), false, map);
             cube.setParent(parent.getName());

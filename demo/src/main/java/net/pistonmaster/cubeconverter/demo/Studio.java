@@ -21,6 +21,7 @@ import net.pistonmaster.cubeconverter.molang.runtime.Scope;
 import net.pistonmaster.cubeconverter.molang.runtime.value.MutableObjectBinding;
 import net.pistonmaster.cubeconverter.molang.runtime.value.Value;
 import net.pistonmaster.cubeconverter.particle.ParticleComponents;
+import net.pistonmaster.cubeconverter.particle.ParticleMath;
 import net.pistonmaster.cubeconverter.resource.LanguageTable;
 import net.pistonmaster.cubeconverter.resource.PackFiles;
 import net.pistonmaster.cubeconverter.resource.PackResources;
@@ -213,6 +214,11 @@ public final class Studio {
             // Keep the preview fallback for malformed expressions.
         }
         return Float.NaN;
+    }
+
+    @JSExport
+    public static float particleFrame(float age, float lifetime, float frames, float fps, boolean stretch, boolean loop) {
+        return ParticleMath.frame(age, lifetime, frames, fps, stretch, loop);
     }
 
     @JSExport
